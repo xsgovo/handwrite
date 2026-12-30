@@ -15,13 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "handwrite"
-include(":app")
-include(":core:model")
-include(":core:document")
-include(":core:data")
-include(":core:rendering")
-include(":core:designsystem")
-include(":feature:editor")
-include(":feature:library")
-include(":feature:settings")
-include(":feature:export")
+include(":app", ":editor", ":document", ":data", ":rendering", ":designsystem")

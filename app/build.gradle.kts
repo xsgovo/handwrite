@@ -46,15 +46,11 @@ android {
 }
 
 dependencies {
-    implementation(project(":core:data"))
-    implementation(project(":core:document"))
-    implementation(project(":core:model"))
-    implementation(project(":core:rendering"))
-    implementation(project(":core:designsystem"))
-    implementation(project(":feature:editor"))
-    implementation(project(":feature:library"))
-    implementation(project(":feature:settings"))
-    implementation(project(":feature:export"))
+    implementation(project(":data"))
+    implementation(project(":document"))
+    implementation(project(":rendering"))
+    implementation(project(":designsystem"))
+    implementation(project(":editor"))
     implementation(platform(libs.androidx.compose.bom))
 
     implementation(libs.androidx.core.ktx)
@@ -65,5 +61,9 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 
-    implementation(libs.androidx.compose.ui)
+    implementation(libs.bundles.compose)
+    implementation(libs.androidx.work.runtime.ktx)
+
+    testImplementation(libs.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

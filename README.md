@@ -39,17 +39,13 @@ Debug APK 默认生成在 `app/build/outputs/apk/debug/` 目录下。也可以�
 
 ## 项目结构
 
-```text
-app/                 应用入口、导航和依赖组合
-core/model/           领域模型
-core/document/        文档命令与 Repository 契约
-core/data/            Room、DataStore 和文件资源持久化
-core/rendering/       笔迹、背景和资源渲染
-core/designsystem/    Compose UI 基础
-feature/editor/       手写编辑器
-feature/library/      文档库
-feature/settings/     设置
-feature/export/       文档导出
-```
+| 模块 | 职责 |
+| --- | --- |
+| `app` | 入口、导航、依赖组合、草稿历史、设置、分享和导出 |
+| `editor` | 手写编辑、工具、页面管理和撤销历史 |
+| `document` | 纯 Kotlin 领域模型、文档命令和读写契约 |
+| `data` | Room、DataStore 和背景资源持久化 |
+| `rendering` | 墨迹、背景渲染与图像编码 |
+| `designsystem` | Compose 主题、图标和共享控件 |
 
 项目采用 Kotlin、Jetpack Compose、Room、DataStore、Hilt 和 AndroidX Ink 构建。详细架构约束见 [ARCHITECTURE.md](ARCHITECTURE.md)。

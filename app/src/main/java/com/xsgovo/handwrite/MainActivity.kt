@@ -38,7 +38,7 @@ private data object SettingsDestination
 @Serializable
 private data class ExportDestination(val documentId: Long)
 
-// 领域主题枚举到设计系统枚举的映射收口在 :app：designsystem 不依赖 core:model。
+// 领域主题枚举到设计系统枚举的映射收口在 :app：designsystem 不依赖 document。
 private fun ThemeMode.toHandwriteThemeMode(): HandwriteThemeMode = when (this) {
     ThemeMode.SYSTEM -> HandwriteThemeMode.SYSTEM
     ThemeMode.LIGHT -> HandwriteThemeMode.LIGHT
