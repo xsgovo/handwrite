@@ -31,7 +31,7 @@
 
 - `master` 是主线，保持可发布状态；`dev` 用于累计平时的小更新。
 - 平时的修改直接提交到 `dev`，攒够一定量的提交后把 `dev` 合并回 `master`（使用 `--no-ff` 保留合并节点）。
-- 每次合并回 `master` 前，在 `dev` 上将应用版本号加一：`versionName` 末位加一（如 1.0.1 → 1.0.2），`versionCode` 同步加一，使合并后的主线自然携带新版本号。
+- 日常开发、调试构建和提交到 `dev` 时不升版。仅在正式发布前由 `release.ps1` 在 `dev` 上更新版本，随合并进入 `master`。
 
 保持原子化提交：
 
@@ -42,9 +42,13 @@
 
 ## 发布
 
-发布走 `.github/workflows/publish-signed-release.yml`，只有手动触发：代码推送到远端后由维护者运行，不随 push 自动发布。该 workflow 只负责发版，不承担 push/PR 的自动验证，与上文"不建立 CI"的约定不冲突。
+在 dev 上维护并提交 `docs/releases/pending.md` 的正文。工作区干净时可用 `.\release.ps1 -Preview` 只读预览。正式运行 `.\release.ps1` 时，脚本生成版本、归档说明、执行 `verifyLocal`、提交到 dev，以 `--no-ff` 合并到 master，快进 dev 并原子推送两个分支。推送失败时先检查本地提交和远端状态，保留已生成的版本，解决问题后重试 `git push --atomic origin dev master`，不要再次升版。
+
+推送 master 自动触发 `.github/workflows/publish-signed-release.yml`，dev 推送不发布。保留 master 手动触发用于补发。云端失败时优先重跑原任务。同名标签仅允许复用指向本次提交的标签。此流程只负责发布，不建立日常 CI。
 
 - 版本号只有一个来源：`app/build.gradle.kts` 的 `versionName` 与 `versionCode`。workflow 从代码派生 tag（`v` + `versionName`）与安装包名，不再手动填写版本号。
+- `versionName` 按北京时间（UTC+8）取发布日期，格式为 `YYYY.MM.DD`，月、日补零。当天首版不带后缀，再次发布依次加 `.1`、`.2` 等，次日从无后缀重新开始。禁止日期回退。
+- `versionCode` 独立递增，每次正式发布加一。首个日期版本从 `1.0.2`（2）迁移到日期版本（3）。本地和 GitHub 共用 `scripts/ReleaseVersion.ps1`，重跑或补发沿用提交中的版本，即使跨天也不变。
 - 每次发布必须提交发布说明 `docs/releases/<versionName>.md`，写法参照 `docs/releases/1.0.2.md`。缺少该文件时 workflow 在校验阶段直接失败，不会进入构建。
 - 发布说明面向使用者：写可见的行为变化、安装与升级注意事项、已知限制，不写类名、模块划分和内部重构细节。
 - 只描述真实改动，不把既有功能包装成本版新增；无法从代码确认的说法不写。

@@ -1,56 +1,59 @@
 name: Publish Signed Release APK
 
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
+
+concurrency:
+  group: handwrite-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout selected branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
-      # 版本号只有一个来源：app/build.gradle.kts。tag、资产名、release 标题都由它派生。
+      # 补发和跨日重跑沿用提交里的日期，不以运行器的时间重新升版。
       - name: Resolve version from Gradle
-        shell: bash
+        shell: pwsh
         run: |
-          read_version() {
-            sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*$2.*/\1/p" app/build.gradle.kts | sort -u
+          . ./scripts/ReleaseVersion.ps1
+          $version = Read-AppVersion (Get-Content app/build.gradle.kts -Raw -Encoding UTF8)
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+              $parent = git show 'HEAD^1:app/build.gradle.kts'
+              if ($LASTEXITCODE -ne 0) { throw '无法读取合并前的主线版本' }
+              $previous = Read-AppVersion ($parent -join "`n") -AllowLegacy
+              $expected = Get-NextAppVersion $previous -Date $version.Date
+              if ($version.Name -ne $expected.Name -or $version.Code -ne $expected.Code) {
+                  throw "版本递增错误，应为 $($expected.Name)（versionCode $($expected.Code)）"
+              }
           }
 
-          VERSION=$(read_version versionName '"\([^"]*\)"')
-          CODE=$(read_version versionCode '\([0-9][0-9]*\)')
+          "RELEASE_VERSION=$($version.Name)" >> $env:GITHUB_ENV
+          "RELEASE_VERSION_CODE=$($version.Code)" >> $env:GITHUB_ENV
+          "RELEASE_TAG=v$($version.Name)" >> $env:GITHUB_ENV
+          Write-Host "发布版本 v$($version.Name)（versionCode $($version.Code)）"
 
-          if [[ -z "$VERSION" || -z "$CODE" ]]; then
-            echo "app/build.gradle.kts 中未找到 versionName 或 versionCode。"
-            exit 1
+      - name: Check release target
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            git rev-parse --verify HEAD^2 >/dev/null || { echo "master 必须使用 --no-ff 合并"; exit 1; }
           fi
-
-          if [[ $(printf '%s\n' "$VERSION" | wc -l) -ne 1 || $(printf '%s\n' "$CODE" | wc -l) -ne 1 ]]; then
-            echo "versionName/versionCode 出现多次且取值不一致，无法确定发布版本。"
-            exit 1
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$GITHUB_SHA" ]] || exit 1
           fi
-
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "版本号格式不合法：$VERSION"
-            echo "期望形如 1.0.2"
-            exit 1
-          fi
-
-          {
-            echo "RELEASE_VERSION=$VERSION"
-            echo "RELEASE_VERSION_CODE=$CODE"
-            echo "RELEASE_TAG=v$VERSION"
-          } >> "$GITHUB_ENV"
-
-          echo "发布版本：$VERSION（versionCode $CODE），tag 为 v$VERSION"
 
       # 发布说明随代码提交，缺文件时在构建前就失败，避免打出没有说明的包。
       - name: Check release notes
@@ -166,7 +169,7 @@ jobs:
         shell: bash
         run: |
           NOTES="dist/release-notes.md"
-          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          PREV_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^1 2>/dev/null || true)
 
           cp "docs/releases/${RELEASE_VERSION}.md" "$NOTES"
 
@@ -190,6 +193,7 @@ jobs:
       - name: Create and push release tag
         shell: bash
         run: |
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$RELEASE_TAG" "$GITHUB_SHA" -m "Release $RELEASE_TAG"
