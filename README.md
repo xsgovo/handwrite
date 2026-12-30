@@ -35,6 +35,8 @@
 
 Debug APK 默认生成在 `app/build/outputs/apk/debug/` 目录下。也可以使用 Android Studio 打开项目并运行 `app` 配置。
 
+调试版显示为“随手写（调试）”，包名为 `com.xsgovo.handwrite.debug`，可与正式版并存。两者数据独立。旧调试版使用正式包名，切换前请将重要笔记导出到应用外并核对备份，卸载会清除本地数据。
+
 ## 项目结构
 
 ```text
