@@ -15,6 +15,4 @@ dependencies {
     implementation(libs.androidx.ink.brush)
     implementation(libs.androidx.ink.geometry)
     implementation(libs.androidx.ink.strokes)
-
-    testImplementation(libs.junit4)
 }

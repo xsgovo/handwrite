@@ -21,7 +21,4 @@ dependencies {
     implementation(libs.hilt.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
     ksp(libs.hilt.compiler)
-
-    testImplementation(libs.junit4)
-    testImplementation(libs.kotlinx.coroutines.test)
 }

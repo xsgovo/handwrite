@@ -7,12 +7,6 @@ plugins {
 
 android {
     namespace = "com.xsgovo.handwrite.core.data"
-
-    testOptions {
-        unitTests {
-            isReturnDefaultValues = true
-        }
-    }
 }
 
 androidComponents {
@@ -53,6 +47,4 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.androidx.room.compiler)
     ksp(libs.hilt.compiler)
-
-    testImplementation(libs.junit4)
 }

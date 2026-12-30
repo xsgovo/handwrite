@@ -100,7 +100,7 @@ jobs:
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x ./gradlew
 
-      # verifyLocal 是项目统一验证入口：全部单元测试、Android lint、debug 与 release 打包。
+      # verifyLocal 是项目统一验证入口：Android Lint、Debug 与 Release 打包。
       - name: Verify project
         run: ./gradlew --no-daemon verifyLocal
 

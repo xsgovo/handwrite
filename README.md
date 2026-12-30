@@ -30,9 +30,11 @@
 # 构建 Debug APK
 .\gradlew.bat :app:assembleDebug
 
-# 运行项目的完整本地验证
+# 对所有 Android 模块执行 Lint，构建 Debug 和 Release APK
 .\gradlew.bat verifyLocal
 ```
+
+以上命令不运行自动化业务测试。手写交互、笔记保存与重新打开、导出结果等需要在设备上人工验证。
 
 Debug APK 默认生成在 `app/build/outputs/apk/debug/` 目录下。也可以使用 Android Studio 打开项目并运行 `app` 配置。
 

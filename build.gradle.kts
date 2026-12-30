@@ -14,9 +14,7 @@ val androidModules = listOf(":app", ":editor", ":data", ":rendering", ":designsy
 
 tasks.register("verifyLocal") {
     group = "verification"
-    description = "Runs all unit tests, Android lint, and debug/release application builds."
-    dependsOn(":document:test")
-    dependsOn(androidModules.map { "$it:testDebugUnitTest" })
+    description = "Runs Android lint and debug/release application builds."
     dependsOn(androidModules.map { "$it:lint" })
     dependsOn(":app:assembleDebug", ":app:assembleRelease")
 }

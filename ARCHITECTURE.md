@@ -37,4 +37,4 @@
 
 ## 构建
 
-版本目录 `gradle/libs.versions.toml` 由根工程与 `build-logic` 共用。Android 公共设置由约定插件负责。唯一的 JVM 模块 `:document` 直接声明 Kotlin JVM 插件与 JDK 21 工具链。根任务 `verifyLocal` 覆盖 JVM 测试、Android Debug 单元测试、Lint 和两种应用构建。
+版本目录 `gradle/libs.versions.toml` 由根工程与 `build-logic` 共用。Android 公共设置由约定插件负责。唯一的 JVM 模块 `:document` 直接声明 Kotlin JVM 插件与 JDK 21 工具链。根任务 `verifyLocal` 执行所有 Android 模块的 Lint，并构建 Debug 和 Release APK。此任务不验证业务行为。
