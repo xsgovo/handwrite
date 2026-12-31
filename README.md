@@ -40,15 +40,10 @@ Debug APK 默认生成在 `app/build/outputs/apk/debug/` 目录下。也可以�
 
 调试版显示为“随手写（调试）”，包名为 `com.xsgovo.handwrite.debug`，可与正式版并存。两者数据独立。旧调试版使用正式包名，切换前请将重要笔记导出到应用外并核对备份，卸载会清除本地数据。
 
-## 发布
+## 开发与发布
 
-版本号取北京时间的发布日期。例如，1 月 5 日当天的首版为 `2027.01.05`，后续依次为 `2027.01.05.1`、`2027.01.05.2`，次日首版为 `2027.01.06`。每次正式发布时 `versionCode` 加一，日常开发和构建不改变版本。
-
-1. 在 `dev` 上开发，把面向用户的变化写在 `docs/releases/pending.md` 注释下方，提交全部修改。首次使用时确保本地和 origin 均有 dev、master，且 dev 包含最新 master。
-2. 在仓库根目录运行 `.\release.ps1 -Preview` 预览版本和说明。运行 `.\release.ps1` 会执行完整验证、提交版本、合并到 master、快进 dev，并原子推送两个分支。脚本需要两个分支的直接推送权限。
-3. 在 GitHub Actions 查看发布结果。仓库需配置 `RELEASE_KEYSTORE_BASE64`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`，沿用历史正式版签名密钥。本地 release 使用未跟踪的 `keystore.properties`，应指定同一密钥。不要提交密钥或密码。
-
-本地验证失败会保留版本和说明改动。检查后还原这次生成的改动再重试。若仅推送失败，确认远端没有冲突后执行 `git push --atomic origin dev master`。若云端失败，重跑对应的 Actions 任务，无需再次升版。
+- [开发工作流程](docs/WORKFLOW.md)
+- [发布指南](docs/RELEASE.md)
 
 ## 项目结构
 
