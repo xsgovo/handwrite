@@ -57,11 +57,13 @@ object PayloadCodec {
 
     fun encodeText(element: TextElement): ByteArray = TextElementPayload.newBuilder()
         .setX(element.origin.x).setY(element.origin.y).setWidth(element.width)
-        .setFontSize(element.fontSize).setArgb(element.argb).setText(element.text).build().toByteArray()
+        .setFontSize(element.fontSize).setArgb(element.argb).setText(element.text)
+        .setScale(element.scale).setRotation(element.rotation).build().toByteArray()
 
     fun decodeText(bytes: ByteArray, id: ElementId, pageId: PageId, order: Long): TextElement {
         val text = TextElementPayload.parseFrom(bytes)
-        return TextElement(id, pageId, order, LogicalPoint(text.x, text.y), text.width, text.fontSize, text.argb, text.text)
+        return TextElement(id, pageId, order, LogicalPoint(text.x, text.y), text.width, text.fontSize, text.argb,
+            text.text, if (text.hasScale()) text.scale else 1f, text.rotation)
     }
 
     fun encodeStroke(stroke: StrokeElement): ByteArray {

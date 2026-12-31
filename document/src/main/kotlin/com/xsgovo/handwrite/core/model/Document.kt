@@ -60,9 +60,12 @@ data class TextElement(
     val fontSize: Int,
     val argb: Int,
     val text: String,
+    val scale: Float = 1f,
+    val rotation: Float = 0f,
 ) : PageElement {
     init {
         require(width > 0 && fontSize > 0 && text.isNotBlank())
+        require(scale.isFinite() && scale > 0f && rotation.isFinite())
     }
 }
 

@@ -98,6 +98,8 @@ private fun manifest(snapshot: DocumentSnapshot, assets: Map<Long, StoredResourc
                             put("y", text.origin.y)
                             put("width", text.width)
                             put("fontSize", text.fontSize)
+                            put("scale", text.scale)
+                            put("rotation", text.rotation)
                             put("argb", text.argb)
                             put("text", text.text)
                         })

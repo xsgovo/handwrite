@@ -513,8 +513,8 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    internal fun saveText(draft: TextDraft, value: String) {
-        if (value.isBlank() || value == draft.original?.text) return
+    internal fun saveText(draft: TextDraft, value: String, completed: () -> Unit) {
+        if (value.isBlank() || value == draft.original?.text) return completed()
         viewModelScope.launch {
             writeMutex.withLock {
                 val target = ensureDocument() ?: return@withLock
@@ -541,6 +541,7 @@ class EditorViewModel @Inject constructor(
                     }
                 } else commit(command(draft.pageId ?: target.second), true)
             }
+            completed()
         }
     }
 

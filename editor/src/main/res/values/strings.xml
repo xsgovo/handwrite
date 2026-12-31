@@ -13,7 +13,6 @@
     <string name="editor_crop_hint">拖动四角裁剪</string>
     <string name="editor_layer_up">上移一层</string>
     <string name="editor_layer_down">下移一层</string>
-    <string name="editor_text_input">输入文字</string>
     <string name="editor_edit_text">编辑文字</string>
     <string name="editor_apply_edit">完成编辑</string>
     <string name="editor_selection_delete">删除选中内容</string>

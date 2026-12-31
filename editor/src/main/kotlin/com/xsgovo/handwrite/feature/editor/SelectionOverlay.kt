@@ -16,25 +16,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.xsgovo.handwrite.core.designsystem.icons.CuteFlatIconButton
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcons
 import com.xsgovo.handwrite.core.model.ImageElement
+import kotlin.math.roundToInt
 
 @Composable
-internal fun LassoState.Overlay(edit: EditSelection, elements: ElementsFor, saveText: (TextDraft, String) -> Unit) {
+internal fun LassoState.Overlay(edit: EditSelection, elements: ElementsFor) {
     val color = MaterialTheme.colorScheme.primary
     val selected = selection
     val target = slot
-    val image = selected?.image?.let(::preview)
-    val imageRect = if (target != null) image?.screenRect(target.transform) else null
+    val image = selected?.image
+    val obj = objectFrame
     val frame = crop
     Box(Modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
@@ -43,9 +49,12 @@ internal fun LassoState.Overlay(edit: EditSelection, elements: ElementsFor, save
                 drawPath(path, color.copy(alpha = 0.10f))
                 drawPath(path, color, style = outline)
             }
-            if (imageRect != null && image != null) {
-                val box = imageRect.translate(offset)
-                rotate(image.rotation, box.center) {
+            if (obj != null) {
+                val box = obj.rect.translate(offset)
+                val handles = obj.copy(rect = box).handles(
+                    IntSize(size.width.roundToInt(), size.height.roundToInt()), HANDLE_RADIUS.toPx(), handleSide,
+                )
+                rotate(obj.angle, box.center) {
                     if (frame != null) {
                         clipRect(frame.left, frame.top, frame.right, frame.bottom, ClipOp.Difference) {
                             drawRect(Color.Black.copy(alpha = 0.46f), box.topLeft, box.size)
@@ -56,8 +65,24 @@ internal fun LassoState.Overlay(edit: EditSelection, elements: ElementsFor, save
                             drawCircle(color, 7.dp.toPx(), corner)
                         }
                     } else {
-                        drawRect(color, box.topLeft, box.size, style = Stroke(2.dp.toPx()))
+                        drawRect(color, handles.box.topLeft, handles.box.size, style = Stroke(1.5.dp.toPx()))
                     }
+                }
+                if (frame == null) {
+                    handles.corners.forEach {
+                        drawCircle(Color.White, 8.dp.toPx(), it)
+                        drawCircle(color, 6.dp.toPx(), it)
+                    }
+                    val button = handles.button
+                    drawLine(color, handles.base, button, 2.dp.toPx())
+                    drawCircle(Color.White, 17.dp.toPx(), button)
+                    drawCircle(color, 15.dp.toPx(), button)
+                    val r = 7.dp.toPx()
+                    val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(Color.White, 0f, 270f, false, button - Offset(r, r), Size(2 * r, 2 * r), style = stroke)
+                    val tip = button + Offset(0.32f * r, -r)
+                    drawLine(Color.White, tip, tip - Offset(r / 2, r / 2), stroke.width, StrokeCap.Round)
+                    drawLine(Color.White, tip, tip + Offset(-r / 2, r / 2), stroke.width, StrokeCap.Round)
                 }
             } else if (selected != null) {
                 val box = selected.bounds.translate(offset).inflate(4.dp.toPx())
@@ -65,10 +90,10 @@ internal fun LassoState.Overlay(edit: EditSelection, elements: ElementsFor, save
                 drawRect(color, box.topLeft, box.size, style = outline)
             }
         }
-        if (selected != null && target != null && !moving && image == selected.image) {
-            val anchor = Offset(selected.bounds.center.x, selected.bounds.top)
+        if (selected != null && target != null && !moving && !transforming) {
+            val anchor = obj?.bounds ?: selected.bounds
             Surface(
-                modifier = Modifier.anchored(anchor, above = true),
+                modifier = Modifier.aboveSelection(anchor),
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 shadowElevation = 4.dp,
@@ -102,7 +127,7 @@ internal fun LassoState.Overlay(edit: EditSelection, elements: ElementsFor, save
                             }
                         }
                         if (selected.text != null) {
-                            CuteFlatIconButton(onClick = ::editText, icon = HandwriteIcons.Pen,
+                            CuteFlatIconButton(onClick = ::editText, enabled = pending == null, icon = HandwriteIcons.Pen,
                                 contentDescription = stringResource(R.string.editor_edit_text))
                         }
                         CuteFlatIconButton(
@@ -116,11 +141,19 @@ internal fun LassoState.Overlay(edit: EditSelection, elements: ElementsFor, save
                 }
             }
         }
-        draft?.let { input ->
-            TextInput(input) { text ->
-                if (text != null) saveText(input, text)
-                draft = null
-            }
-        }
+    }
+}
+
+internal val HANDLE_RADIUS = 20.dp
+
+private fun Modifier.aboveSelection(rect: Rect) = layout { measurable, constraints ->
+    val child = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val gap = 24.dp.roundToPx()
+    val x = rect.center.x.roundToInt() - child.width / 2
+    val above = rect.top.roundToInt() - child.height - gap
+    val below = rect.bottom.roundToInt() + gap
+    val y = if (above < 0 && below + child.height <= constraints.maxHeight) below else above
+    layout(constraints.maxWidth, constraints.maxHeight) {
+        child.place(x.coerceIn(0, constraints.maxWidth - child.width), y.coerceIn(0, constraints.maxHeight - child.height))
     }
 }

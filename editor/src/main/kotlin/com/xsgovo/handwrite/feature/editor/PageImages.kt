@@ -67,24 +67,35 @@ internal fun DrawScope.drawObjects(
     selection: LassoState?,
     movingIds: Set<ElementId>,
     offset: Offset,
+    draft: TextDraft?,
 ) {
-    if (images.isEmpty() && texts.isEmpty()) return
+    if (images.isEmpty() && texts.isEmpty() && draft == null) return
     val canvas = drawContext.canvas.nativeCanvas
     canvas.withSave {
         translate(origin.x, origin.y)
         scale(scale, scale)
         for (image in images) {
-            val obj = selection?.preview(image.element) ?: image.element
+            val obj = selection?.preview(image.element) as? ImageElement ?: image.element
             withSave {
                 if (obj.id in movingIds) translate(offset.x / scale, offset.y / scale)
                 drawPlacedImage(obj, image.bitmap.asAndroidBitmap())
             }
         }
         for (text in texts) {
+            if (text.element.id == draft?.original?.id) {
+                draft.draw(this)
+                continue
+            }
             withSave {
                 if (text.element.id in movingIds) translate(offset.x / scale, offset.y / scale)
-                text.draw(this)
+                text.draw(this, selection?.preview(text.element) as? TextElement ?: text.element)
             }
         }
+        if (draft != null && draft.original == null) draft.draw(this)
     }
+}
+
+private fun TextDraft.draw(canvas: android.graphics.Canvas) {
+    if (saving) preview.draw(canvas)
+    else preview.draw(canvas, start = value.selection.start, end = value.selection.end)
 }

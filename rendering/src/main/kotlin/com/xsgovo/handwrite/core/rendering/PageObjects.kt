@@ -3,6 +3,7 @@ package com.xsgovo.handwrite.core.rendering
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.text.StaticLayout
@@ -38,14 +39,37 @@ class PageText(val element: TextElement) {
         },
         (element.width / UNIT).roundToInt().coerceAtLeast(1),
     ).setIncludePad(false).build()
-    val width = (0 until layout.lineCount).maxOf { layout.getLineRight(it) } * UNIT
-    val height = layout.height * UNIT
+    private val unit = UNIT * element.scale
+    val width = (0 until layout.lineCount).maxOf { layout.getLineRight(it) }.coerceAtLeast(1f) * unit
+    val height = layout.height * unit
 
-    fun draw(canvas: Canvas) {
+    fun offsetAt(x: Float, y: Float): Int =
+        layout.getOffsetForHorizontal(layout.getLineForVertical((y / unit).toInt()), x / unit)
+
+    fun cursorBottom(offset: Int) = layout.getLineBottom(layout.getLineForOffset(offset)) * unit
+
+    // 变换预览只更新位置、倍率和角度，沿用已排好的各行。
+    fun draw(canvas: Canvas, placement: TextElement = element, start: Int = -1, end: Int = start) {
         val saved = canvas.save()
-        canvas.translate(element.origin.x.toFloat(), element.origin.y.toFloat())
-        canvas.scale(UNIT, UNIT)
+        canvas.translate(placement.origin.x.toFloat(), placement.origin.y.toFloat())
+        val ratio = placement.scale / element.scale
+        canvas.rotate(placement.rotation, width * ratio / 2, height * ratio / 2)
+        canvas.scale(UNIT * placement.scale, UNIT * placement.scale)
+        if (start >= 0 && end != start) {
+            val highlight = Path()
+            layout.getSelectionPath(minOf(start, end), maxOf(start, end), highlight)
+            canvas.drawPath(highlight, Paint().apply { color = 0x553B82F6 })
+        }
         layout.draw(canvas)
+        if (start >= 0 && start == end) {
+            val line = layout.getLineForOffset(start)
+            val x = layout.getPrimaryHorizontal(start)
+            val cursor = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = element.argb
+                strokeWidth = layout.paint.textSize / 16f
+            }
+            canvas.drawLine(x, layout.getLineTop(line).toFloat(), x, layout.getLineBottom(line).toFloat(), cursor)
+        }
         canvas.restoreToCount(saved)
     }
 

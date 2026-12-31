@@ -2,7 +2,10 @@ package com.xsgovo.handwrite.feature.editor
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntSize
 import com.xsgovo.handwrite.core.model.ImageElement
+import com.xsgovo.handwrite.core.model.PageElement
+import com.xsgovo.handwrite.core.model.TextElement
 import com.xsgovo.handwrite.core.model.LogicalRect
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -30,37 +33,96 @@ internal fun Rect.rotatedBounds(angle: Float): Rect {
     return Rect(center - extent, center + extent)
 }
 
-internal fun ImageElement.contains(transform: CanvasPageTransform, point: Offset, padding: Float): Boolean {
-    val rect = screenRect(transform)
-    return rect.inflate(padding).contains(rect.center + (point - rect.center).rotated(-rotation))
+internal data class ObjectFrame(val rect: Rect, val angle: Float) {
+    val bounds get() = rect.rotatedBounds(angle)
+
+    fun local(point: Offset) = rect.center + (point - rect.center).rotated(-angle)
+    fun contains(point: Offset, padding: Float) = rect.inflate(padding).contains(local(point))
+
+    fun handles(size: IntSize, radius: Float, fixedSide: Int? = null): ObjectHandles {
+        // 短文字也要为中间的移动、双击区域留出空间。
+        val half = Offset(maxOf(rect.width / 2, radius), maxOf(rect.height / 2, radius))
+        val box = Rect(rect.center - half, rect.center + half)
+        fun world(point: Offset) = rect.center + (point - rect.center).rotated(angle)
+        val corners = box.corners().map(::world)
+        val sides = listOf(box.centerRight, box.centerLeft, box.bottomCenter, box.topCenter)
+        val buttons = sides.map { side ->
+            val axis = side - box.center
+            world(side) to world(side + axis * (2.2f * radius / axis.getDistance()))
+        }
+        fun clearance(p: Offset) = minOf(p.x, size.width - p.x, p.y, size.height - p.y)
+        val top = bounds.top
+        val side = fixedSide ?: buttons.indices.firstOrNull {
+            val point = buttons[it].second
+            clearance(point) >= radius && point.y >= top
+        } ?: buttons.indices.maxBy { clearance(buttons[it].second) }
+        val (base, button) = buttons[side]
+        return ObjectHandles(box, corners, base, button, radius, side)
+    }
 }
 
-internal data class Pinch(val first: Offset, val second: Offset) {
-    val center = (first + second) / 2f
-    private val vector = second - first
-    val span = vector.getDistance().coerceAtLeast(1f)
-    val angle = Math.toDegrees(atan2(vector.y, vector.x).toDouble()).toFloat()
+internal data class ObjectHandles(
+    val box: Rect, val corners: List<Offset>, val base: Offset, val button: Offset, val radius: Float, val side: Int,
+) {
+    fun hit(point: Offset): Int? {
+        if ((point - button).getDistance() <= radius) return ROTATE
+        return corners.indices.minBy { (corners[it] - point).getDistanceSquared() }
+            .takeIf { (corners[it] - point).getDistance() <= radius }
+    }
 }
 
-internal fun ImageElement.transform(
-    page: CanvasPageTransform,
-    start: Pinch,
-    now: Pinch,
-): ImageElement {
-    val rect = screenRect(page)
-    val delta = now.angle - start.angle
-    val angle = (rotation + delta) % 360f
-    val rotated = rect.rotatedBounds(angle)
-    val limit = minOf(page.pageRect.width / rotated.width, page.pageRect.height / rotated.height)
-    val minScale = minOf(limit, 0.04f * page.pageRect.minDimension / maxOf(rect.width, rect.height))
-    val factor = (now.span / start.span).coerceIn(minScale, limit)
-    val desired = now.center + (rect.center - start.center).rotated(delta) * factor
-    val roomX = ((page.pageRect.width - rotated.width * factor) / 2).coerceAtLeast(0f)
-    val roomY = ((page.pageRect.height - rotated.height * factor) / 2).coerceAtLeast(0f)
-    val distance = desired - page.pageRect.center
-    val center = page.pageRect.center + Offset(distance.x.coerceIn(-roomX, roomX), distance.y.coerceIn(-roomY, roomY))
-    val half = Offset(rect.width, rect.height) * (factor / 2f)
-    return copy(rotation = angle, bounds = page.logicalRect(center, half))
+private const val ROTATE = 4
+
+internal fun PageElement.frame(transform: CanvasPageTransform): ObjectFrame? = when (this) {
+    is ImageElement -> ObjectFrame(screenRect(transform), rotation)
+    is TextElement -> ObjectFrame(screenRect(transform), rotation)
+    else -> null
+}
+
+internal class ObjectDrag(
+    private val frame: ObjectFrame, private val handle: Int, private val down: Offset,
+) {
+    private val rect = frame.rect
+    private val diagonal = if (handle == ROTATE) Offset.Zero
+        else (rect.corners()[handle] - rect.center).rotated(frame.angle) * 2f
+    private val pivot = rect.center - diagonal / 2f
+
+    fun update(point: Offset, page: Rect): ObjectFrame {
+        if (handle == ROTATE) {
+            fun angle(at: Offset) = atan2(at.y - rect.center.y, at.x - rect.center.x)
+            if ((point - rect.center).getDistance() < 1f) return frame
+            val delta = Math.toDegrees((angle(point) - angle(down)).toDouble()).toFloat()
+            return frame.copy(angle = (frame.angle + delta) % 360f)
+        }
+        // 将位移投影到原对角线。按下位置不必刚好落在手柄中心。
+        val move = point - down
+        val scale = 1f + (move.x * diagonal.x + move.y * diagonal.y) / diagonal.getDistanceSquared()
+        val bounds = frame.bounds
+        fun limit(start: Float, end: Float, edge: Float) = if (end - start > 0.001f) (edge - start) / (end - start)
+            else Float.POSITIVE_INFINITY
+        val maximum = minOf(
+            limit(pivot.x, bounds.right, page.right), limit(-pivot.x, -bounds.left, -page.left),
+            limit(pivot.y, bounds.bottom, page.bottom), limit(-pivot.y, -bounds.top, -page.top),
+        ).coerceAtLeast(1f)
+        // 单个字的初始尺寸小于页面宽度的 4%，缩放下限与手柄触摸范围分开。
+        val minimum = minOf(1f, 0.005f * page.minDimension / maxOf(rect.width, rect.height))
+        val factor = scale.coerceIn(minimum, maximum)
+        val center = pivot + diagonal * (factor / 2f)
+        val half = Offset(rect.width, rect.height) * (factor / 2f)
+        return frame.copy(rect = Rect(center - half, center + half))
+    }
+
+    fun place(element: PageElement, result: ObjectFrame, page: CanvasPageTransform): PageElement = when (element) {
+        is ImageElement -> element.copy(
+            rotation = result.angle,
+            bounds = if (handle == ROTATE) element.bounds else
+                page.logicalRect(result.rect.center, Offset(result.rect.width, result.rect.height) / 2f),
+        )
+        is TextElement -> if (handle == ROTATE) element.copy(rotation = result.angle) else element.copy(
+            origin = page.toLogical(result.rect.topLeft), scale = element.scale * (result.rect.height / rect.height),
+        )
+        else -> error("Unsupported transform")
+    }
 }
 
 private fun CanvasPageTransform.logicalRect(center: Offset, half: Offset): LogicalRect {

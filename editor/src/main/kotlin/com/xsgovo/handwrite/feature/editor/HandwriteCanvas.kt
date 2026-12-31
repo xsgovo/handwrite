@@ -55,6 +55,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
@@ -133,7 +134,7 @@ internal fun HandwriteCanvas(
     continuationBackground: PageBackground,
     findResource: ResourceLookup,
     onEditSelection: EditSelection,
-    onSaveText: (TextDraft, String) -> Unit,
+    onSaveText: (TextDraft, String, () -> Unit) -> Unit,
     onFocusPage: (PageId) -> Unit,
     onBlankTailChanged: (Boolean) -> Unit,
     // 画布会话状态键：真实切面时递增，物化（null → Page）保持不变。
@@ -422,6 +423,11 @@ internal fun HandwriteCanvas(
                 val pressed = event.changes.filter { it.pressed }
 
                 val motionEvent = event.motionEvent
+                if (selecting && inkingEnabledState && !multiTouch && pressed.size == 1 && !pressed.first().previousPressed &&
+                    pressed.first().type != PointerType.Eraser
+                ) {
+                    lasso.beginHandle(pressed.first().position, size, HANDLE_RADIUS.toPx())
+                }
                 if (infinite) {
                     val change = event.changes.first()
                     releaseTime = change.uptimeMillis
@@ -430,7 +436,7 @@ internal fun HandwriteCanvas(
                         canFling = false
                     }
                     // 仅从滑块处开始的触摸或鼠标拖动接管导航，笔尖仍可在纸边书写。
-                    if (!currentZoomLocked && !change.previousPressed && change.pressed && pressed.size == 1 &&
+                    if (!lasso.transforming && !currentZoomLocked && !change.previousPressed && change.pressed && pressed.size == 1 &&
                         (change.type == PointerType.Touch || change.type == PointerType.Mouse)
                     ) {
                         thumbDrag = currentScrollbar?.takeIf {
@@ -468,10 +474,6 @@ internal fun HandwriteCanvas(
                     trail?.let { pixelTrails.remove(it) }
                     trail = null
                     pixelEraseCursor = null
-                    if (selecting && lasso.transformImage(pressed[0].position, pressed[1].position)) {
-                        event.changes.forEach { it.consume() }
-                        continue
-                    }
                     if (selecting) lasso.clear()
                     navStartPos = null
                     navSlopPassed = false
@@ -533,23 +535,18 @@ internal fun HandwriteCanvas(
                     previousCentroid = null
                     previousSpan = 0f
                     val change = pressed.firstOrNull() ?: event.changes.firstOrNull()
-                    if (multiTouch && lasso.transforming) {
-                        event.changes.forEach { it.consume() }
-                        if (pressed.isEmpty()) lasso.finishTransform(editCallback)
-                        continue
-                    }
                     if (change != null) {
                         val contactActive = isPointerContactActive(change.pressed, change.previousPressed)
                         val erasing = tool == EditorTool.ERASER || change.type == PointerType.Eraser || sideForEraser
                         // 待添加虚拟页不可书写：任何单指接触都作为导航指针，滑动即可翻回上一页。
-                        val navigationPointer = !(tool == EditorTool.POINTER && inkingEnabledState) && isSingleFingerNavigationPointer(
+                        val navigationPointer = !lasso.transforming && !(tool == EditorTool.POINTER && inkingEnabledState) && isSingleFingerNavigationPointer(
                             inkingEnabled = inkingEnabledState,
                             inputMode = inputMode,
                             pointerType = change.type,
                             rawToolType = motionEvent?.takeIf { it.pointerCount > 0 }?.getToolType(0),
                         )
                         val slot = currentViewport.slots.firstOrNull { it.transform.pageRect.contains(change.position) }
-                        if (infinite && change.pressed && !change.previousPressed && !navigationPointer) {
+                        if (infinite && !lasso.transforming && change.pressed && !change.previousPressed && !navigationPointer) {
                             slot?.pageId?.let { focusCallback(it) }
                         }
                         when {
@@ -736,6 +733,8 @@ internal fun HandwriteCanvas(
     }
 
     val inkRenderer = remember { InkDocumentRenderer() }
+    val draft = lasso.draft
+    val draftPage = draft?.takeUnless { it.saving }?.let { viewport.slots.firstOrNull(it::matches)?.transform }
     val movingIds = lasso.movingIds
     val hiddenOriginalIds = erasedIds + pendingErasedIds
     val papers = viewport.slots.map { slot ->
@@ -841,6 +840,9 @@ internal fun HandwriteCanvas(
                 .fillMaxSize()
                 .clipToBounds()
                 .then(gestureModifier)
+                .then(if (draft != null && draftPage != null) {
+                    Modifier.graphicsLayer { translationY = -draft.lift(draftPage) }
+                } else Modifier)
                 .then(sideButtonWatcherModifier),
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -892,6 +894,7 @@ internal fun HandwriteCanvas(
                                     images = paper.images,
                                     texts = paper.texts,
                                     selection = lasso,
+                                    draft = draft?.takeIf { it.matches(paper.slot) },
                                     pixelTrails = pixelTrails,
                                     pageId = paper.slot.pageId,
                                     movingIds = movingIds,
@@ -1009,9 +1012,20 @@ internal fun HandwriteCanvas(
                 .padding(top = 16.dp, end = 16.dp),
         )
 
-        if (selecting) lasso.Overlay(editCallback, ::elementsFor, onSaveText)
+        if (selecting) lasso.Overlay(editCallback, ::elementsFor)
+        if (draft != null && !draft.saving) {
+            TextInput(draft, draftPage) {
+                // 等待写入时保留最后一次排版，避免编辑结束后短暂显示旧文字。
+                if (!draft.saving) {
+                    draft.saving = true
+                    onSaveText(draft, draft.value.text) {
+                        if (lasso.draft === draft) lasso.draft = null
+                    }
+                }
+            }
+        }
         PageIndicatorPill(
-            visible = lasso.selection == null && !blankTail && pageIndicatorVisible && (pageCount > 0 || surface is EditorSurface.PendingAdd),
+            visible = draft == null && lasso.selection == null && !blankTail && pageIndicatorVisible && (pageCount > 0 || surface is EditorSurface.PendingAdd),
             isPendingAdd = surface is EditorSurface.PendingAdd,
             pageIndex = pageIndex,
             pageCount = pageCount,
@@ -1072,6 +1086,7 @@ internal fun DrawScope.drawPaperLayer(
     images: List<PageImage> = emptyList(),
     texts: List<PageText> = emptyList(),
     selection: LassoState? = null,
+    draft: TextDraft? = null,
     pageId: PageId? = null,
     pixelTrails: List<PixelTrail> = emptyList(),
     movingIds: Set<ElementId> = emptySet(),
@@ -1117,7 +1132,7 @@ internal fun DrawScope.drawPaperLayer(
             }
             else -> Unit
         }
-        drawObjects(images, texts, rect.topLeft, scale, selection, movingIds, offset)
+        drawObjects(images, texts, rect.topLeft, scale, selection, movingIds, offset, draft)
         val canvas = drawContext.canvas.nativeCanvas
         canvas.withSave {
             if (pageId != null) pixelTrails.forEach { it.clip(canvas, pageId, rect.topLeft, scale) }

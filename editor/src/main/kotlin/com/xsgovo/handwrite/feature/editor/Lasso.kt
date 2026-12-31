@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidPath
 import com.xsgovo.handwrite.core.model.ImageElement
@@ -33,7 +34,7 @@ private fun PageElement.translated(delta: LogicalPoint): PageElement {
     }
 }
 
-internal data class LassoSelection(val elements: List<PageElement>, val bounds: Rect) {
+internal data class LassoSelection(val elements: List<PageElement>, val bounds: Rect, val frame: ObjectFrame? = null) {
     val ids = elements.mapTo(mutableSetOf(), PageElement::id)
     val image get() = elements.singleOrNull() as? ImageElement
     val text get() = elements.singleOrNull() as? TextElement
@@ -53,9 +54,12 @@ internal class LassoState(private val pointer: Boolean) {
     var draft by mutableStateOf<TextDraft?>(null)
     var pending by mutableStateOf<SelectionEdit?>(null)
         private set
-    private var changedImage by mutableStateOf<ImageElement?>(null)
-    private var pinch: Pinch? = null
-    private var canTransform = false
+    private var changedObject by mutableStateOf<PageElement?>(null)
+    private var changedFrame by mutableStateOf<ObjectFrame?>(null)
+    private var drag by mutableStateOf<ObjectDrag?>(null)
+    var handleSide: Int? = null
+        private set
+    val objectFrame get() = changedFrame ?: selection?.frame
     private var corner = -1
     private var origin = Offset.Zero
     private var lastTap: Offset? = null
@@ -66,7 +70,7 @@ internal class LassoState(private val pointer: Boolean) {
     val path = Path()
     var lastPoint by mutableStateOf<Offset?>(null)
         private set
-    val transforming get() = pinch != null
+    val transforming get() = drag != null
     val movingIds get() = if (moving) selection?.ids.orEmpty() else emptySet()
 
     fun clear() {
@@ -77,15 +81,16 @@ internal class LassoState(private val pointer: Boolean) {
         lastPoint = null
         crop = null
         corner = -1
-        pinch = null
-        canTransform = false
-        changedImage = null
+        drag = null
+        handleSide = null
+        changedObject = null
+        changedFrame = null
         path.reset()
         lastTap = null
     }
 
-    fun preview(image: ImageElement): ImageElement = changedImage?.takeIf { it.id == image.id }
-        ?: pending?.after?.firstOrNull { it.id == image.id } as? ImageElement ?: image
+    fun preview(element: PageElement): PageElement = changedObject?.takeIf { it.id == element.id }
+        ?: pending?.after?.firstOrNull { it.id == element.id } ?: element
 
     // 保存期间继续绘制手势终点，收到相同的新元素后再交还给页面内容。
     private var pendingSlot: CanvasSlot? = null
@@ -93,7 +98,7 @@ internal class LassoState(private val pointer: Boolean) {
         val edit = pending
         if (edit != null) {
             val saved = pendingSlot?.let(elements).orEmpty()
-            if (edit.after.filterIsInstance<ImageElement>().all { it in saved }) pending = null
+            if (edit.after.filterNot { it is StrokeElement }.all { it in saved }) pending = null
         }
         val selected = selection ?: return
         val source = slot?.let(elements).orEmpty()
@@ -103,10 +108,10 @@ internal class LassoState(private val pointer: Boolean) {
     private fun submit(before: List<PageElement>, after: List<PageElement>, edit: EditSelection) {
         if (before == after || pending != null) return
         val change = SelectionEdit(before, after)
-        val image = selection?.image
-        val updated = after.filterIsInstance<ImageElement>().firstOrNull { it.id == image?.id }
+        val selectedId = selection?.elements?.singleOrNull()?.id
+        val updated = after.firstOrNull { it !is StrokeElement && it.id == selectedId }
         pendingSlot = slot
-        if (after.any { it is ImageElement }) pending = change
+        if (after.any { it !is StrokeElement }) pending = change
         if (updated != null) {
             selection = updated.selected(requireNotNull(slot).transform)
             moving = false
@@ -124,7 +129,7 @@ internal class LassoState(private val pointer: Boolean) {
         target: CanvasSlot?, point: Offset, padding: Float, elements: ElementsFor,
         time: Long, timeout: Long, color: Int,
     ) {
-        if (pending != null) return
+        if (pending != null || transforming) return
         val previous = selection
         val frame = crop
         if (frame != null) {
@@ -139,8 +144,7 @@ internal class LassoState(private val pointer: Boolean) {
             lastTap?.let { (it - point).getDistance() <= padding * 4 } == true
         val same = previous != null && target?.pageId == previous.elements.first().pageId
         val keep = same && previous.bounds.inflate(padding).contains(point) &&
-            (previous.image?.contains(target.transform, point, padding) ?: true)
-        canTransform = keep && previous.image != null
+            (previous.frame?.contains(point, padding) ?: true)
         if (!keep) clear()
         slot = target ?: return
         origin = point
@@ -159,6 +163,13 @@ internal class LassoState(private val pointer: Boolean) {
     fun update(point: Offset) {
         if (pending != null) return
         val target = slot ?: return
+        drag?.let { gesture ->
+            val original = selection?.elements?.singleOrNull() ?: return
+            val result = gesture.update(point, target.transform.pageRect)
+            changedFrame = result
+            changedObject = gesture.place(original, result, target.transform)
+            return
+        }
         val page = target.transform.pageRect
         val frame = crop
         if (frame != null) {
@@ -185,6 +196,14 @@ internal class LassoState(private val pointer: Boolean) {
         val target = slot ?: return
         val selected = selection
         when {
+            transforming -> {
+                drag = null
+                handleSide = null
+                val result = changedObject
+                changedObject = null
+                changedFrame = null
+                if (selected != null && result != null) submit(selected.elements, listOf(result), edit)
+            }
             moving && selected != null && offset.getDistance() > touchSlop -> {
                 val distance = offset / target.transform.scale
                 val delta = LogicalPoint(distance.x.roundToInt(), distance.y.roundToInt())
@@ -210,28 +229,16 @@ internal class LassoState(private val pointer: Boolean) {
         doubleTap = false
     }
 
-    fun transformImage(first: Offset, second: Offset): Boolean {
-        val image = selection?.image ?: return false
-        val target = slot ?: return false
-        if (!canTransform || pending != null || crop != null) return false
-        val now = Pinch(first, second)
-        if (pinch == null) {
-            if (!image.contains(target.transform, first, 0f) && !image.contains(target.transform, second, 0f)) return false
-            pinch = now
-            moving = false
-            offset = Offset.Zero
-            lastTap = null
-        }
-        changedImage = image.transform(target.transform, requireNotNull(pinch), now)
-        return true
-    }
-
-    fun finishTransform(edit: EditSelection) {
-        val original = selection?.image ?: return
-        val changed = changedImage ?: return
-        submit(listOf(original), listOf(changed), edit)
-        changedImage = null
-        pinch = null
+    fun beginHandle(point: Offset, size: IntSize, radius: Float) {
+        if (crop != null || pending != null) return
+        val frame = selection?.frame ?: return
+        val handles = frame.handles(size, radius)
+        val handle = handles.hit(point) ?: return
+        handleSide = handles.side
+        drag = ObjectDrag(frame, handle, point)
+        moving = false
+        offset = Offset.Zero
+        lastTap = null
     }
 
     fun beginCrop() {
@@ -258,18 +265,21 @@ internal class LassoState(private val pointer: Boolean) {
     }
 }
 
-private fun ImageElement.selected(transform: CanvasPageTransform) =
-    LassoSelection(listOf(this), screenRect(transform).rotatedBounds(rotation))
+private fun PageElement.selected(transform: CanvasPageTransform): LassoSelection {
+    val frame = requireNotNull(frame(transform))
+    return LassoSelection(listOf(this), frame.bounds, frame)
+}
 
 private fun pick(
     elements: List<PageElement>, transform: CanvasPageTransform, point: Offset, padding: Float,
 ): LassoSelection? {
-    for (text in elements.filterIsInstance<TextElement>().asReversed()) {
-        val box = text.screenRect(transform)
-        if (box.inflate(padding).contains(point)) return LassoSelection(listOf(text), box)
+    for (type in listOf(TextElement::class, ImageElement::class)) {
+        for (element in elements.asReversed()) {
+            if (!type.isInstance(element)) continue
+            val frame = element.frame(transform) ?: continue
+            if (frame.contains(point, padding)) return LassoSelection(listOf(element), frame.bounds, frame)
+        }
     }
-    val image = elements.filterIsInstance<ImageElement>().lastOrNull { it.contains(transform, point, padding) }
-    if (image != null) return image.selected(transform)
     val area = Path().apply { addOval(Rect(point, padding.coerceAtLeast(6f))) }
     for (element in elements.asReversed()) {
         if (element is StrokeElement) selectElements(listOf(element), transform, area, point, 0f)?.let { return it }
@@ -289,8 +299,7 @@ private fun selectElements(
     val scale = transform.scale
     val area = path.getBounds()
     if (maxOf(area.width, area.height) < slop) {
-        val image = elements.filterIsInstance<ImageElement>().lastOrNull { it.contains(transform, origin, slop) } ?: return null
-        return image.selected(transform)
+        return pick(elements, transform, origin, slop)
     }
     val region = Region().apply {
         setPath(path.asAndroidPath(), Region(page.left.toInt(), page.top.toInt(), page.right.toInt(), page.bottom.toInt()))
@@ -300,8 +309,7 @@ private fun selectElements(
     val selected = mutableListOf<PageElement>()
     for (element in elements) {
         val rect = when (element) {
-            is ImageElement -> element.screenRect(transform).rotatedBounds(element.rotation).takeIf { inside(it.center) } ?: continue
-            is TextElement -> element.screenRect(transform).takeIf { inside(it.center) } ?: continue
+            is ImageElement, is TextElement -> element.frame(transform)?.bounds?.takeIf { inside(it.center) } ?: continue
             is StrokeElement -> {
                 var hit = false
                 var left = Float.POSITIVE_INFINITY
@@ -327,5 +335,5 @@ private fun selectElements(
             Rect(minOf(it.left, rect.left), minOf(it.top, rect.top), maxOf(it.right, rect.right), maxOf(it.bottom, rect.bottom))
         } ?: rect
     }
-    return bounds?.let { LassoSelection(selected, it) }
+    return bounds?.let { LassoSelection(selected, it, selected.singleOrNull()?.frame(transform)) }
 }
