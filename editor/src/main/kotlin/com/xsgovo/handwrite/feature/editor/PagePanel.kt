@@ -59,7 +59,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -78,7 +77,8 @@ import com.xsgovo.handwrite.core.rendering.InkDocumentRenderer
 
 // 页面管理面板：从右侧滑出的页面缩略图列表，支持切换、添加、删除、书签与长按菜单。
 @Composable
-fun PagePanel(
+internal fun PagePanel(
+    findResource: ResourceLookup,
     visible: Boolean,
     pages: List<PageContent>,
     currentPageId: PageId?,
@@ -108,6 +108,7 @@ fun PagePanel(
             exit = slideOutHorizontally { it },
         ) {
             PagePanelSheet(
+                findResource = findResource,
                 sheetWidth = sheetWidth,
                 pages = pages,
                 currentPageId = currentPageId,
@@ -126,6 +127,7 @@ fun PagePanel(
 
 @Composable
 private fun PagePanelSheet(
+    findResource: ResourceLookup,
     sheetWidth: androidx.compose.ui.unit.Dp,
     pages: List<PageContent>,
     currentPageId: PageId?,
@@ -179,6 +181,7 @@ private fun PagePanelSheet(
             PanelTabs(selectedTab) { selectedTab = it }
             when (selectedTab) {
                 TAB_PAGES -> PageThumbnailList(
+                    findResource = findResource,
                     pages = pages,
                     currentPageId = currentPageId,
                     addPageSize = addPageSize,
@@ -191,6 +194,7 @@ private fun PagePanelSheet(
                     onMovePage = onMovePage,
                 )
                 else -> BookmarkThumbnailList(
+                    findResource = findResource,
                     pages = pages,
                     currentPageId = currentPageId,
                     onSelectPage = onSelectPage,
@@ -246,6 +250,7 @@ private fun PanelTab(label: String, selected: Boolean, modifier: Modifier, onCli
 
 @Composable
 private fun PageThumbnailList(
+    findResource: ResourceLookup,
     pages: List<PageContent>,
     currentPageId: PageId?,
     addPageSize: LogicalSize,
@@ -281,6 +286,7 @@ private fun PageThumbnailList(
                 contentAlignment = Alignment.Center,
             ) {
                 PageThumbnailVisual(
+                    findResource = findResource,
                     page = page,
                     pageNumber = index + 1,
                     selected = id == currentPageId,
@@ -322,6 +328,7 @@ private fun PageThumbnailList(
 
 @Composable
 private fun BookmarkThumbnailList(
+    findResource: ResourceLookup,
     pages: List<PageContent>,
     currentPageId: PageId?,
     onSelectPage: (PageId) -> Unit,
@@ -350,6 +357,7 @@ private fun BookmarkThumbnailList(
                 contentAlignment = Alignment.Center,
             ) {
                 PageThumbnailVisual(
+                    findResource = findResource,
                     page = page,
                     pageNumber = originalIndex + 1,
                     selected = page.page.id == currentPageId,
@@ -363,6 +371,7 @@ private fun BookmarkThumbnailList(
 
 @Composable
 private fun PageThumbnailVisual(
+    findResource: ResourceLookup,
     page: PageContent,
     pageNumber: Int,
     selected: Boolean,
@@ -375,6 +384,9 @@ private fun PageThumbnailVisual(
     val prepared = remember(renderer, page.elements) {
         runCatching { renderer.prepare(page.elements.filterIsInstance<StrokeElement>()) }.getOrDefault(emptyList())
     }
+    val backgroundImage = rememberPaperBackground(page.page.background, findResource, 480)
+    val images = rememberPageImages(page.elements, findResource, 480)
+    val texts = rememberPageTexts(page.elements)
     val transparentFillColor = MaterialTheme.colorScheme.surface.copy(alpha = THUMBNAIL_TRANSPARENT_FILL_ALPHA)
     val shape = RoundedCornerShape(10.dp)
     val borderColor = when {
@@ -392,14 +404,10 @@ private fun PageThumbnailVisual(
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val scale = size.width / page.page.size.width
-            drawRect(page.page.background.baseColor(transparentFillColor), topLeft = Offset.Zero, size = size)
-            when (val background = page.page.background) {
-                is PageBackground.Pattern -> drawPattern(background, Rect(0f, 0f, size.width, size.height), scale)
-                else -> Unit
-            }
-            clipRect(0f, 0f, size.width, size.height) {
-                renderer.draw(this, prepared, scale, 0f, 0f)
-            }
+            drawPaperLayer(
+                renderer, Rect(0f, 0f, size.width, size.height), page.page.background, scale,
+                transparentFillColor, backgroundImage, prepared, images = images, texts = texts,
+            )
         }
         val bookmarkActionDescription = stringResource(
             if (page.page.bookmarked) R.string.editor_remove_bookmark else R.string.editor_add_bookmark,

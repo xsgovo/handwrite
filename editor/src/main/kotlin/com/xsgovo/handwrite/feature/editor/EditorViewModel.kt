@@ -12,7 +12,6 @@ import com.xsgovo.handwrite.core.document.ResourceInput
 import com.xsgovo.handwrite.core.document.StoredResource
 import com.xsgovo.handwrite.core.model.AppSettings
 import com.xsgovo.handwrite.core.model.BackBehavior
-import com.xsgovo.handwrite.core.model.BackgroundAssetKind
 import com.xsgovo.handwrite.core.model.BrushStyle
 import com.xsgovo.handwrite.core.model.BrushId
 import com.xsgovo.handwrite.core.model.DisplayName
@@ -20,6 +19,9 @@ import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.DomainFailure
 import com.xsgovo.handwrite.core.model.DomainResult
 import com.xsgovo.handwrite.core.model.ElementId
+import com.xsgovo.handwrite.core.model.ImageElement
+import com.xsgovo.handwrite.core.model.LogicalPoint
+import com.xsgovo.handwrite.core.model.ResourceId
 import com.xsgovo.handwrite.core.model.InputMode
 import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.NameResult
@@ -34,6 +36,7 @@ import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
 import com.xsgovo.handwrite.core.model.StrokeElement
 import com.xsgovo.handwrite.core.model.ErasePath
+import com.xsgovo.handwrite.core.model.TextElement
 import com.xsgovo.handwrite.core.rendering.PixelEraser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -61,6 +64,8 @@ import kotlinx.coroutines.sync.withLock
 enum class EditorTool {
     PEN,
     ERASER,
+    LASSO,
+    POINTER,
 }
 
 // 展示面：真实页面，或紧随最后一页的待添加虚拟页。虚拟页仅存在于会话状态，
@@ -123,7 +128,6 @@ data class EditorUiState(
     val canRedo: Boolean = false,
     val isSaving: Boolean = false,
 ) {
-    val strokes: List<StrokeElement> get() = elements.filterIsInstance<StrokeElement>()
     val activeColor: Int get() = colorSlots[activeColorSlot]
     val widthStep: Int get() = widthSteps[activeWidthSlot]
     val activeWidth: Int get() = 16 + widthStep * 8
@@ -227,8 +231,8 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    suspend fun findBackground(asset: PageBackground.Asset): StoredResource? =
-        when (val result = backgroundResources.find(asset.resourceId)) {
+    suspend fun findResource(id: ResourceId): StoredResource? =
+        when (val result = backgroundResources.find(id)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> null
         }
@@ -454,7 +458,7 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun importBackground(mimeType: String, input: ResourceInput) {
+    fun importAsset(mimeType: String, input: ResourceInput) {
         val snapshot = mutableState.value
         if (snapshot.onPendingAddPage) return
         viewModelScope.launch {
@@ -464,7 +468,7 @@ class EditorViewModel @Inject constructor(
                 val asset = resource?.let { inspectAsset(it, snapshot.pageSize) }
                 if (resource == null || asset == null) {
                     mutableState.update { it.copy(isSaving = false) }
-                    effectsChannel.send(EditorUiEffect.ShowMessage(R.string.editor_import_background_failed))
+                    effectsChannel.send(EditorUiEffect.ShowMessage(R.string.editor_import_failed))
                     return@withLock
                 }
                 val (documentId, pageId) = if (snapshot.documentId != null && snapshot.pageId != null) {
@@ -472,8 +476,9 @@ class EditorViewModel @Inject constructor(
                 } else ensureDocument() ?: return@withLock
                 when (asset) {
                     is ImportedAsset.Image -> {
-                        val background = PageBackground.Asset(resource.id, BackgroundAssetKind.IMAGE, null)
-                        commit(DocumentCommand.UpdateBackground(documentId, pageId, snapshot.background, background), true)
+                        val id = nextElementId.incrementAndGet()
+                        val image = ImageElement(ElementId(id), pageId, id, resource.id, asset.bounds)
+                        commit(DocumentCommand.ReplaceElements(documentId, emptyList(), listOf(image)), true)
                     }
                     is ImportedAsset.Pdf -> {
                         when (val result = documents.importPdf(documentId, pageId, resource.id, asset.pageCount)) {
@@ -489,13 +494,66 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    internal fun editSelection(edit: SelectionEdit, completed: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val saved = writeMutex.withLock {
+                val current = mutableState.value
+                val documentId = current.documentId ?: return@withLock false
+                val pageId = edit.before.first().pageId
+                val content = if (current.pageId == pageId) current.elements
+                    else current.pages.firstOrNull { it.page.id == pageId }?.elements ?: return@withLock false
+                val byId = content.associateBy { it.id }
+                if (edit.before.any { byId[it.id] != it }) return@withLock false
+                val added = edit.after.map {
+                    if (it is StrokeElement) it.copy(id = ElementId(nextElementId.incrementAndGet())) else it
+                }
+                commit(DocumentCommand.ReplaceElements(documentId, edit.before, added), true)
+            }
+            completed(saved)
+        }
+    }
+
+    internal fun saveText(draft: TextDraft, value: String) {
+        if (value.isBlank() || value == draft.original?.text) return
+        viewModelScope.launch {
+            writeMutex.withLock {
+                val target = ensureDocument() ?: return@withLock
+                val id = nextElementId.incrementAndGet()
+                val original = draft.original
+                fun command(pageId: PageId): DocumentCommand.ReplaceElements {
+                    val text = original?.copy(text = value) ?: TextElement(
+                        ElementId(id), pageId, id, draft.origin, draft.width, draft.fontSize, draft.color, value,
+                    )
+                    return DocumentCommand.ReplaceElements(target.first, listOfNotNull(original), listOf(text))
+                }
+                if (draft.pageId == null && draft.index > 0) {
+                    val result = documents.applyWithPages(target.first, draft.index, mutableState.value.continuationBackground) {
+                        command(it[draft.index].id)
+                    }
+                    when (result) {
+                        is DomainResult.Success -> {
+                            acceptCommand(result.value, true)
+                            val pageId = result.value.added.single().pageId
+                            switchToPage(EditorSurface.Page(pageId), jump = false)
+                            documents.updateLastActivePage(target.first, pageId)
+                        }
+                        is DomainResult.Failure -> showWriteFailure(result.error)
+                    }
+                } else commit(command(draft.pageId ?: target.second), true)
+            }
+        }
+    }
+
     fun undo() {
         viewModelScope.launch {
             writeMutex.withLock {
                 val command = history.commandToUndo() ?: return@withLock
                 if (commit(command, recordHistory = false)) {
                     history.confirmUndo()
-                    if (command !is DocumentCommand.ImportPdf) discardDocumentIfCanvasIsEmpty(command.documentId)
+                    // 保留目标页，才能在撤销唯一图片、文字或 PDF 后重做。
+                    if (command !is DocumentCommand.ImportPdf &&
+                        !(command is DocumentCommand.ReplaceElements && command.removed.any { it is ImageElement || it is TextElement })
+                    ) discardDocumentIfCanvasIsEmpty(command.documentId)
                 }
                 updateHistoryState()
             }

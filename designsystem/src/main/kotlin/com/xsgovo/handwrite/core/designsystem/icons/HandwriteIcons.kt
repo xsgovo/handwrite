@@ -178,6 +178,54 @@ object HandwriteIcons {
         }
     }
 
+    val Pointer: ImageVector by lazy {
+        flatIcon("Handwrite.Pointer") {
+            path(fill = InkColor, fillAlpha = SOFT_FILL_ALPHA, stroke = InkColor,
+                strokeLineWidth = STROKE_WIDTH, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4f, 3f)
+                lineTo(20f, 12f)
+                lineTo(13.4f, 13.4f)
+                lineTo(17.6f, 20f)
+                lineTo(14f, 22f)
+                lineTo(10f, 15.2f)
+                lineTo(5.4f, 20f)
+                close()
+            }
+        }
+    }
+
+    val Crop: ImageVector by lazy {
+        flatIcon("Handwrite.Crop") {
+            path(stroke = InkColor, strokeLineWidth = STROKE_WIDTH, strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round) {
+                moveTo(6f, 2f)
+                lineTo(6f, 18f)
+                lineTo(22f, 18f)
+                moveTo(2f, 6f)
+                lineTo(18f, 6f)
+                lineTo(18f, 22f)
+            }
+        }
+    }
+
+    val Lasso: ImageVector by lazy {
+        flatIcon("Handwrite.Lasso") {
+            path(stroke = InkColor, strokeLineWidth = STROKE_WIDTH, strokeLineCap = StrokeCap.Round) {
+                moveTo(6.4f, 15.1f)
+                curveTo(0.2f, 11.6f, 3.2f, 3.6f, 12.4f, 3.6f)
+                curveTo(24.1f, 3.6f, 24f, 16.4f, 12f, 16.4f)
+                quadTo(10.6f, 16.4f, 9.6f, 16.1f)
+                moveTo(8.3f, 17.6f)
+                curveTo(8.2f, 21.7f, 14.7f, 22.2f, 16.2f, 19.7f)
+            }
+            path(fill = InkColor) {
+                moveTo(10.6f, 15.6f)
+                arcToRelative(2.6f, 2.6f, 0f, true, true, -5.2f, 0f)
+                arcToRelative(2.6f, 2.6f, 0f, true, true, 5.2f, 0f)
+            }
+        }
+    }
+
     val EraserStroke: ImageVector by lazy {
         flatIcon("Handwrite.EraserStroke") {
             // 纸套部分扁平填色

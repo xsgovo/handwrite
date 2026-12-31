@@ -39,9 +39,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,7 +83,6 @@ import androidx.core.graphics.withSave
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.strokes.Stroke
 import com.xsgovo.handwrite.core.designsystem.LocalHandwriteColors
-import com.xsgovo.handwrite.core.document.StoredResource
 import com.xsgovo.handwrite.core.model.BrushId
 import com.xsgovo.handwrite.core.model.ElementId
 import com.xsgovo.handwrite.core.model.InputMode
@@ -93,6 +91,7 @@ import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PageContent
+import com.xsgovo.handwrite.core.model.PageElement
 import com.xsgovo.handwrite.core.model.PageId
 import com.xsgovo.handwrite.core.model.PagePattern
 import com.xsgovo.handwrite.core.model.PatternType
@@ -101,9 +100,9 @@ import com.xsgovo.handwrite.core.model.SideButtonAction
 import com.xsgovo.handwrite.core.model.StrokeElement
 import com.xsgovo.handwrite.core.model.ErasePath
 import com.xsgovo.handwrite.core.rendering.PreparedStroke
+import com.xsgovo.handwrite.core.rendering.PageText
 import com.xsgovo.handwrite.core.rendering.InkDocumentRenderer
 import com.xsgovo.handwrite.core.rendering.createInkBrush
-import com.xsgovo.handwrite.core.rendering.rememberBackgroundAssetImage
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -118,7 +117,10 @@ private data class VisiblePaper(
     val slot: CanvasSlot,
     val background: PageBackground,
     val image: ImageBitmap?,
+    val images: List<PageImage>,
+    val texts: List<PageText>,
     val prepared: List<PreparedStroke>,
+    val moving: List<PreparedStroke>,
 )
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -129,7 +131,9 @@ internal fun HandwriteCanvas(
     layout: NoteLayout,
     pages: List<PageContent>,
     continuationBackground: PageBackground,
-    findBackground: suspend (PageBackground.Asset) -> StoredResource?,
+    findResource: ResourceLookup,
+    onEditSelection: EditSelection,
+    onSaveText: (TextDraft, String) -> Unit,
     onFocusPage: (PageId) -> Unit,
     onBlankTailChanged: (Boolean) -> Unit,
     // 画布会话状态键：真实切面时递增，物化（null → Page）保持不变。
@@ -138,7 +142,7 @@ internal fun HandwriteCanvas(
     pageSize: LogicalSize,
     background: PageBackground,
     backgroundImage: ImageBitmap?,
-    strokes: List<StrokeElement>,
+    elements: List<PageElement>,
     tool: EditorTool,
     eraserMode: EraserMode,
     eraserSize: Int,
@@ -245,12 +249,20 @@ internal fun HandwriteCanvas(
     val currentTransform by rememberUpdatedState(transform)
     val currentZoom by rememberUpdatedState(zoomPercent)
     val currentZoomLocked by rememberUpdatedState(zoomLocked)
-    val currentStrokes by rememberUpdatedState(strokes)
+    val currentElements by rememberUpdatedState(elements)
     val currentActiveId by rememberUpdatedState(activeId)
     val currentPages by rememberUpdatedState(pages)
-    fun strokesFor(slot: CanvasSlot): List<StrokeElement> =
-        if (slot.pageId == currentActiveId) currentStrokes
-        else currentPages.getOrNull(slot.index)?.elements.orEmpty().filterIsInstance<StrokeElement>()
+    fun elementsFor(slot: CanvasSlot): List<PageElement> =
+        if (slot.pageId == currentActiveId) currentElements else currentPages.getOrNull(slot.index)?.elements.orEmpty()
+    fun strokesFor(slot: CanvasSlot) = elementsFor(slot).filterIsInstance<StrokeElement>()
+    val activeColorState by rememberUpdatedState(activeColor)
+    val editCallback by rememberUpdatedState(onEditSelection)
+    val selecting = tool == EditorTool.POINTER || tool == EditorTool.LASSO
+    val lasso = remember(canvasSession, layout, tool, inputMode) { LassoState(tool == EditorTool.POINTER) }
+    if (selecting) {
+        LaunchedEffect(elements, pages, lasso.pending) { lasso.sync(::elementsFor) }
+        DisposableEffect(lasso, zoomPercent, canvasSize) { onDispose { lasso.clear() } }
+    }
     val strokesCallback by rememberUpdatedState(onStrokesFinished)
     val zoomCallback by rememberUpdatedState(onZoomChanged)
     val eraseCallback by rememberUpdatedState(onEraseFinished)
@@ -318,13 +330,18 @@ internal fun HandwriteCanvas(
     }
 
     fun applyPanDelta(delta: Offset) {
-        if (delta != Offset.Zero) pan = currentTransform.clampPan(pan + delta)
+        if (delta != Offset.Zero) {
+            val next = currentTransform.clampPan(pan + delta)
+            if (pan != next && selecting) lasso.clear()
+            pan = next
+        }
     }
 
     fun scrollTo(position: Double) {
         val view = currentViewport
         val next = position.coerceIn(0.0, view.maxPosition)
         if (next == (scroll ?: view.position)) return
+        if (selecting) lasso.clear()
         scroll = next
         val pagesNow = currentPages
         if (pagesNow.isEmpty()) return
@@ -451,6 +468,11 @@ internal fun HandwriteCanvas(
                     trail?.let { pixelTrails.remove(it) }
                     trail = null
                     pixelEraseCursor = null
+                    if (selecting && lasso.transformImage(pressed[0].position, pressed[1].position)) {
+                        event.changes.forEach { it.consume() }
+                        continue
+                    }
+                    if (selecting) lasso.clear()
                     navStartPos = null
                     navSlopPassed = false
                     event.changes.forEach { it.consume() }
@@ -511,11 +533,16 @@ internal fun HandwriteCanvas(
                     previousCentroid = null
                     previousSpan = 0f
                     val change = pressed.firstOrNull() ?: event.changes.firstOrNull()
+                    if (multiTouch && lasso.transforming) {
+                        event.changes.forEach { it.consume() }
+                        if (pressed.isEmpty()) lasso.finishTransform(editCallback)
+                        continue
+                    }
                     if (change != null) {
                         val contactActive = isPointerContactActive(change.pressed, change.previousPressed)
                         val erasing = tool == EditorTool.ERASER || change.type == PointerType.Eraser || sideForEraser
                         // 待添加虚拟页不可书写：任何单指接触都作为导航指针，滑动即可翻回上一页。
-                        val navigationPointer = isSingleFingerNavigationPointer(
+                        val navigationPointer = !(tool == EditorTool.POINTER && inkingEnabledState) && isSingleFingerNavigationPointer(
                             inkingEnabled = inkingEnabledState,
                             inputMode = inputMode,
                             pointerType = change.type,
@@ -561,7 +588,22 @@ internal fun HandwriteCanvas(
                                 }
                             }
                         }
+                            selecting && !erasing && contactActive && inkingEnabledState -> {
+                                change.consume()
+                                if (!multiTouch) {
+                                    if (!change.previousPressed) {
+                                        lasso.start(slot, change.position, viewConfiguration.touchSlop, ::elementsFor, change.uptimeMillis, viewConfiguration.doubleTapTimeoutMillis, activeColorState)
+                                    }
+                                    if (motionEvent?.actionMasked == MotionEvent.ACTION_CANCEL) {
+                                        lasso.clear()
+                                    } else {
+                                        lasso.update(change.position)
+                                        if (!change.pressed) lasso.finish(::elementsFor, viewConfiguration.touchSlop, editCallback)
+                                    }
+                                }
+                            }
                             erasing && contactActive && inkingEnabledState -> {
+                                if (selecting) lasso.clear()
                                 change.consume()
                                 if (multiTouch || motionEvent?.actionMasked == MotionEvent.ACTION_CANCEL) {
                                     trail?.let { pixelTrails.remove(it) }
@@ -694,6 +736,7 @@ internal fun HandwriteCanvas(
     }
 
     val inkRenderer = remember { InkDocumentRenderer() }
+    val movingIds = lasso.movingIds
     val hiddenOriginalIds = erasedIds + pendingErasedIds
     val papers = viewport.slots.map { slot ->
         key(slot.index) {
@@ -704,23 +747,36 @@ internal fun HandwriteCanvas(
                 content != null -> content.page.background
                 else -> continuationBackground
             }
-            val image = if (infinite && paper is PageBackground.Asset) {
-                key(paper) {
-                    val resource by produceState<StoredResource?>(null, paper) { value = findBackground(paper) }
-                    rememberBackgroundAssetImage(paper, resource).value
-                }
-            } else if (active) backgroundImage else null
-            val source = if (active) strokes else content?.elements.orEmpty()
+            val image = if (infinite) rememberPaperBackground(paper, findResource) else backgroundImage
+            val source = if (active) elements else content?.elements.orEmpty()
+            val images = rememberPageImages(source, findResource)
+            val texts = rememberPageTexts(source)
             val renderer = if (infinite) remember { InkDocumentRenderer() } else inkRenderer
-            val prepared = remember(source, hiddenOriginalIds) {
+            val (prepared, moving) = remember(source, hiddenOriginalIds, movingIds) {
                 val display = source.filterIsInstance<StrokeElement>().filterNot { it.id in hiddenOriginalIds }
-                runCatching { renderer.prepare(display) }
+                val strokes = runCatching { renderer.prepare(display) }
                     .onFailure { error -> Log.e(LOG_TAG, "Unable to prepare persisted Ink stroke", error) }
                     .getOrDefault(emptyList())
+                if (movingIds.isEmpty()) strokes to emptyList<PreparedStroke>() else {
+                    val fixed = mutableListOf<PreparedStroke>()
+                    val dragged = mutableListOf<PreparedStroke>()
+                    strokes.forEachIndexed { index, stroke ->
+                        if (display[index].id in movingIds) dragged += stroke else fixed += stroke
+                    }
+                    fixed to dragged
+                }
             }
-            VisiblePaper(slot, paper, image, prepared)
+            VisiblePaper(slot, paper, image, images, texts, prepared, moving)
         }
     }
+    val prevContent = (prevNeighbor as? EditorNeighbor.Page)?.content
+    val nextContent = (nextNeighbor as? EditorNeighbor.Page)?.content
+    val prevBackground = rememberPaperBackground(prevContent?.page?.background, findResource, 768)
+    val nextBackground = rememberPaperBackground(nextContent?.page?.background, findResource, 768)
+    val prevTexts = rememberPageTexts(prevContent?.elements.orEmpty())
+    val nextTexts = rememberPageTexts(nextContent?.elements.orEmpty())
+    val prevImages = rememberPageImages(prevContent?.elements.orEmpty(), findResource, 768)
+    val nextImages = rememberPageImages(nextContent?.elements.orEmpty(), findResource, 768)
     // 相邻真实页的静态渲染预置：翻页拖拽时直接绘制；渲染层按笔画 id 缓存，重复 prepare 开销很小。
     val prevPreparedStrokes = remember(prevNeighbor) {
         runCatching {
@@ -814,7 +870,9 @@ internal fun HandwriteCanvas(
                                 background = content?.page?.background ?: background,
                                 scale = neighborTransform.scale,
                                 transparentFillColor = transparentPageColor,
-                                assetImage = null,
+                                assetImage = if (drag > 0.5f) prevBackground else nextBackground,
+                                texts = if (drag > 0.5f) prevTexts else nextTexts,
+                                images = if (drag > 0.5f) prevImages else nextImages,
                                 preparedStrokes = if (drag > 0.5f) prevPreparedStrokes else nextPreparedStrokes,
                             )
                         }
@@ -831,8 +889,14 @@ internal fun HandwriteCanvas(
                                     scale = transform.scale,
                                     transparentFillColor = transparentPageColor,
                                     assetImage = paper.image,
+                                    images = paper.images,
+                                    texts = paper.texts,
+                                    selection = lasso,
                                     pixelTrails = pixelTrails,
                                     pageId = paper.slot.pageId,
+                                    movingIds = movingIds,
+                                    movingStrokes = paper.moving,
+                                    offset = lasso.offset,
                                     preparedStrokes = paper.prepared,
                                     continuousTop = if (infinite) {
                                         paper.slot.index.toLong() * pageSize.height
@@ -945,8 +1009,9 @@ internal fun HandwriteCanvas(
                 .padding(top = 16.dp, end = 16.dp),
         )
 
+        if (selecting) lasso.Overlay(editCallback, ::elementsFor, onSaveText)
         PageIndicatorPill(
-            visible = !blankTail && pageIndicatorVisible && (pageCount > 0 || surface is EditorSurface.PendingAdd),
+            visible = lasso.selection == null && !blankTail && pageIndicatorVisible && (pageCount > 0 || surface is EditorSurface.PendingAdd),
             isPendingAdd = surface is EditorSurface.PendingAdd,
             pageIndex = pageIndex,
             pageCount = pageCount,
@@ -994,8 +1059,8 @@ internal fun pageDragOverscroll(delta: Float, pan: Float, panLimit: Float): Floa
 // 翻页拖拽时相邻页与当前页的间距。
 internal const val NEIGHBOR_PAGE_GAP_DP = 14
 
-// 纸张层绘制：底色 + 阴影 + 花纹/图片背景 + 笔迹；供当前页与相邻页预览复用。
-private fun DrawScope.drawPaperLayer(
+// 画布、翻页预览和缩略图共用纸面、图片、笔迹的绘制顺序。
+internal fun DrawScope.drawPaperLayer(
     renderer: InkDocumentRenderer,
     rect: Rect,
     background: PageBackground,
@@ -1003,9 +1068,15 @@ private fun DrawScope.drawPaperLayer(
     transparentFillColor: Color,
     assetImage: ImageBitmap?,
     preparedStrokes: List<PreparedStroke>,
+    continuousTop: Long? = null,
+    images: List<PageImage> = emptyList(),
+    texts: List<PageText> = emptyList(),
+    selection: LassoState? = null,
     pageId: PageId? = null,
     pixelTrails: List<PixelTrail> = emptyList(),
-    continuousTop: Long? = null,
+    movingIds: Set<ElementId> = emptySet(),
+    movingStrokes: List<PreparedStroke> = emptyList(),
+    offset: Offset = Offset.Zero,
 ) {
     val fill = background.baseColor(transparentFillColor)
     if (continuousTop == null) {
@@ -1046,10 +1117,12 @@ private fun DrawScope.drawPaperLayer(
             }
             else -> Unit
         }
+        drawObjects(images, texts, rect.topLeft, scale, selection, movingIds, offset)
         val canvas = drawContext.canvas.nativeCanvas
         canvas.withSave {
             if (pageId != null) pixelTrails.forEach { it.clip(canvas, pageId, rect.topLeft, scale) }
             renderer.draw(this@drawPaperLayer, preparedStrokes, scale, rect.left, rect.top)
+            renderer.draw(this@drawPaperLayer, movingStrokes, scale, rect.left + offset.x, rect.top + offset.y)
         }
     }
 }

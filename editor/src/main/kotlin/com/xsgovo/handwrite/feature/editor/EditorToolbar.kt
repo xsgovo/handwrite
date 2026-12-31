@@ -108,7 +108,8 @@ fun EditorToolbar(
     onZoomLock: (Boolean) -> Unit,
     onLayout: (NoteLayout) -> Unit,
     onBackground: (PageBackground) -> Unit,
-    onImportBackground: () -> Unit,
+    onInsertImage: () -> Unit,
+    onImportPdf: () -> Unit,
 ) {
     val primaryScrollState = rememberScrollState()
     var menuExpanded by remember { mutableStateOf(false) }
@@ -211,6 +212,20 @@ fun EditorToolbar(
                 onDismiss = { eraserMenuExpanded = false },
             )
         }
+        ToolButton(
+            tool = EditorTool.POINTER,
+            selectedTool = selectedTool,
+            onTool = onTool,
+            icon = HandwriteIcons.Pointer,
+            description = stringResource(R.string.editor_tool_pointer),
+        )
+        ToolButton(
+            tool = EditorTool.LASSO,
+            selectedTool = selectedTool,
+            onTool = onTool,
+            icon = HandwriteIcons.Lasso,
+            description = stringResource(R.string.editor_tool_lasso),
+        )
         state.colorSlots.forEachIndexed { index, argb ->
             ColorSlotButton(
                 index = index,
@@ -334,10 +349,16 @@ fun EditorToolbar(
                         onClick = { backgroundPanelOpen = true },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_import_background)) },
+                        text = { Text(stringResource(R.string.editor_insert_image)) },
                         leadingIcon = { HandwriteIcon(HandwriteIcons.AddImage, contentDescription = null) },
-                        enabled = !blankTail,
-                        onClick = { menuExpanded = false; onImportBackground() },
+                        enabled = !blankTail && !state.onPendingAddPage,
+                        onClick = { menuExpanded = false; onInsertImage() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_import_pdf)) },
+                        leadingIcon = { HandwriteIcon(HandwriteIcons.NoteDocument, contentDescription = null) },
+                        enabled = !blankTail && !state.onPendingAddPage,
+                        onClick = { menuExpanded = false; onImportPdf() },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     DropdownMenuItem(

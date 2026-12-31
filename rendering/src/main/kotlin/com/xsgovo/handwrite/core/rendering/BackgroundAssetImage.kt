@@ -7,12 +7,11 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.xsgovo.handwrite.core.document.StoredResource
-import com.xsgovo.handwrite.core.model.BackgroundAssetKind
-import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.LogicalRect
 import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.PDF_MIME_TYPE
@@ -58,23 +57,18 @@ suspend fun inspectAsset(resource: StoredResource, size: LogicalSize): ImportedA
 }
 
 @Composable
-fun rememberBackgroundAssetImage(
-    background: PageBackground,
+fun rememberResourceImage(
     resource: StoredResource?,
-): State<ImageBitmap?> = produceState<ImageBitmap?>(
-    initialValue = null,
-    key1 = background,
-    key2 = resource?.absolutePath,
-) {
-    val asset = background as? PageBackground.Asset
-    value = if (asset == null || resource?.id != asset.resourceId) {
-        null
-    } else {
-        withContext(Dispatchers.IO) {
+    pdfPageIndex: Int?,
+    maximumEdge: Int = PREVIEW_DECODE_EDGE,
+): State<ImageBitmap?> = key(resource?.absolutePath, pdfPageIndex, maximumEdge) {
+    produceState<ImageBitmap?>(null) {
+        if (resource == null) return@produceState
+        value = withContext(Dispatchers.IO) {
             runCatching {
-                when (asset.kind) {
-                    BackgroundAssetKind.IMAGE -> decodeImage(resource.absolutePath, PREVIEW_DECODE_EDGE)
-                    BackgroundAssetKind.PDF -> decodePdf(resource.absolutePath, asset.pdfPageIndex ?: 0, PREVIEW_DECODE_EDGE)
+                when (pdfPageIndex) {
+                    null -> decodeImage(resource.absolutePath, maximumEdge)
+                    else -> decodePdf(resource.absolutePath, pdfPageIndex, maximumEdge)
                 }.asImageBitmap()
             }.getOrNull()
         }

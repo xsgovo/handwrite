@@ -7,6 +7,17 @@
     <string name="editor_tool_page_manager">页面管理</string>
     <string name="editor_tool_pen">画笔</string>
     <string name="editor_tool_eraser">橡皮擦</string>
+    <string name="editor_tool_lasso">套索</string>
+    <string name="editor_tool_pointer">指针，单击选择，双击输入文字</string>
+    <string name="editor_crop">裁剪图片</string>
+    <string name="editor_crop_hint">拖动四角裁剪</string>
+    <string name="editor_layer_up">上移一层</string>
+    <string name="editor_layer_down">下移一层</string>
+    <string name="editor_text_input">输入文字</string>
+    <string name="editor_edit_text">编辑文字</string>
+    <string name="editor_apply_edit">完成编辑</string>
+    <string name="editor_selection_delete">删除选中内容</string>
+    <string name="editor_selection_dismiss">取消选择</string>
     <string name="editor_eraser_mode_stroke">笔画橡皮</string>
     <string name="editor_eraser_mode_stroke_desc">整笔擦除</string>
     <string name="editor_eraser_mode_pixel">像素橡皮</string>
@@ -28,7 +39,8 @@
     <string name="editor_layout_vertical">垂直翻页</string>
     <string name="editor_layout_infinite">向下无限滚动</string>
     <string name="editor_background">背景</string>
-    <string name="editor_import_background">导入图片或 PDF 背景</string>
+    <string name="editor_insert_image">插入图片</string>
+    <string name="editor_import_pdf">导入 PDF 全部页面</string>
     <string name="editor_add_page">添加页面</string>
     <string name="editor_delete_current_page">删除本页</string>
     <string name="editor_settings">设置</string>
@@ -81,7 +93,7 @@
 
     <!-- 提示消息 -->
     <string name="editor_share_image_failed">分享图片失败</string>
-    <string name="editor_import_background_failed">无法导入背景文件</string>
+    <string name="editor_import_failed">无法导入，请检查文件是否可读或受密码保护</string>
     <string name="editor_background_file_missing">背景文件已丢失</string>
     <string name="editor_discard_blank_document_failed">无法丢弃空白文档</string>
     <string name="editor_failure_storage_full">存储空间不足</string>

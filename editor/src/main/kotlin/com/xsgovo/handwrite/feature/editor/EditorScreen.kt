@@ -49,7 +49,7 @@ import com.xsgovo.handwrite.core.model.BackBehavior
 import com.xsgovo.handwrite.core.model.PDF_MIME_TYPE
 import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
-import com.xsgovo.handwrite.core.rendering.rememberBackgroundAssetImage
+import com.xsgovo.handwrite.core.rendering.rememberResourceImage
 import java.io.FileNotFoundException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -76,22 +76,24 @@ fun EditorRoute(
     val context = LocalContext.current
     val resources = LocalResources.current
     val shareFailedMessage = stringResource(R.string.editor_share_image_failed)
-    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val assetPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         val resolver = context.contentResolver
         val extension = MimeTypeMap.getFileExtensionFromUrl(uri.toString())
         val mimeType = resolver.getType(uri)
             ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.lowercase())
             ?: "image/*"
-        viewModel.importBackground(
+        viewModel.importAsset(
             mimeType = mimeType,
             input = ResourceInput {
                 resolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString())
             },
         )
     }
-    val backgroundImage by rememberBackgroundAssetImage(
-        state.background, state.backgroundResource.takeIf { state.layout != NoteLayout.INFINITE },
+    val asset = state.background as? PageBackground.Asset
+    val backgroundImage by rememberResourceImage(
+        state.backgroundResource?.takeIf { state.layout != NoteLayout.INFINITE && it.id == asset?.resourceId },
+        asset?.pdfPageIndex,
     )
     // 待添加页的按钮层：无纸面渲染，按钮即待添加页的全部内容；滑入的拖拽阶段按钮
     // 即随页面跟入但不可点，停留在待添加页后才启用交互。
@@ -192,9 +194,8 @@ fun EditorRoute(
                     viewModel.setBackground(bg)
                 }
             },
-            onImportBackground = {
-                backgroundPicker.launch(arrayOf("image/*", PDF_MIME_TYPE))
-            },
+            onInsertImage = { assetPicker.launch(arrayOf("image/*")) },
+            onImportPdf = { assetPicker.launch(arrayOf(PDF_MIME_TYPE)) },
         )
     }
 
@@ -222,7 +223,9 @@ fun EditorRoute(
                 layout = currentState.layout,
                 pages = currentState.pages,
                 continuationBackground = currentState.continuationBackground,
-                findBackground = viewModel::findBackground,
+                findResource = viewModel::findResource,
+                onEditSelection = viewModel::editSelection,
+                onSaveText = viewModel::saveText,
                 onFocusPage = { viewModel.focusPage(it) },
                 onBlankTailChanged = { blankTail = it },
                 canvasSession = currentState.canvasSession,
@@ -230,7 +233,7 @@ fun EditorRoute(
                 pageSize = currentState.pageSize,
                 background = currentState.background,
                 backgroundImage = backgroundImage,
-                strokes = currentState.strokes,
+                elements = currentState.elements,
                 tool = currentState.tool,
                 eraserMode = currentState.eraserMode,
                 eraserSize = currentState.eraserSize,
@@ -293,6 +296,7 @@ fun EditorRoute(
         )
 
         PagePanel(
+            findResource = viewModel::findResource,
             visible = pagesPanelOpen,
             pages = state.pages,
             currentPageId = state.pageId,
