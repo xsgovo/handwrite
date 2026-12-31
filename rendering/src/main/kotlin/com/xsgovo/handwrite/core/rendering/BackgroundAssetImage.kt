@@ -13,10 +13,49 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.xsgovo.handwrite.core.document.StoredResource
 import com.xsgovo.handwrite.core.model.BackgroundAssetKind
 import com.xsgovo.handwrite.core.model.PageBackground
+import com.xsgovo.handwrite.core.model.LogicalRect
+import com.xsgovo.handwrite.core.model.LogicalSize
+import com.xsgovo.handwrite.core.model.PDF_MIME_TYPE
+import kotlin.math.roundToInt
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+sealed interface ImportedAsset {
+    data class Pdf(val pageCount: Int) : ImportedAsset
+    data class Image(val bounds: LogicalRect) : ImportedAsset
+}
+
+/** 只读页数或图片尺寸，预览图在页面可见时解码。 */
+suspend fun inspectAsset(resource: StoredResource, size: LogicalSize): ImportedAsset? = withContext(Dispatchers.IO) {
+    try {
+        val path = resource.absolutePath
+        if (resource.mimeType == PDF_MIME_TYPE) {
+            ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+                PdfRenderer(descriptor).use { pdf ->
+                    pdf.pageCount.takeIf { it > 0 }?.let { ImportedAsset.Pdf(it) }
+                }
+            }
+        } else {
+            val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, info)
+            if (info.outWidth <= 0 || info.outHeight <= 0) return@withContext null
+            val scale = 0.7 * minOf(size.width.toDouble() / info.outWidth, size.height.toDouble() / info.outHeight)
+            val width = (info.outWidth * scale).roundToInt().coerceAtLeast(1)
+            val height = (info.outHeight * scale).roundToInt().coerceAtLeast(1)
+            val left = (size.width - width) / 2
+            val top = (size.height - height) / 2
+            ImportedAsset.Image(LogicalRect(left, top, left + width, top + height))
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
 
 @Composable
 fun rememberBackgroundAssetImage(

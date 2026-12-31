@@ -30,10 +30,11 @@ import com.xsgovo.handwrite.core.model.PageContent
 import com.xsgovo.handwrite.core.model.PageElement
 import com.xsgovo.handwrite.core.model.PageId
 import com.xsgovo.handwrite.core.model.PageTemplate
-import com.xsgovo.handwrite.core.model.PDF_MIME_TYPE
 import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
 import com.xsgovo.handwrite.core.model.StrokeElement
+import com.xsgovo.handwrite.core.rendering.inspectAsset
+import com.xsgovo.handwrite.core.rendering.ImportedAsset
 import com.xsgovo.handwrite.core.model.StrokeSample
 import com.xsgovo.handwrite.core.rendering.hasVisibleInk
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -463,31 +464,33 @@ class EditorViewModel @Inject constructor(
 
     fun importBackground(mimeType: String, input: ResourceInput) {
         val snapshot = mutableState.value
+        if (snapshot.onPendingAddPage) return
         viewModelScope.launch {
             writeMutex.withLock {
                 mutableState.update { it.copy(isSaving = true) }
-                when (val imported = backgroundResources.import(mimeType, input)) {
-                    is DomainResult.Success -> {
-                        val target = snapshot.documentId?.let { documentId ->
-                            snapshot.pageId?.let { pageId -> documentId to pageId }
-                        } ?: ensureDocument() ?: return@withLock
-                        val before = snapshot.background
-                        val after = PageBackground.Asset(
-                            resourceId = imported.value.id,
-                            kind = if (imported.value.mimeType == PDF_MIME_TYPE) {
-                                BackgroundAssetKind.PDF
-                            } else {
-                                BackgroundAssetKind.IMAGE
-                            },
-                            pdfPageIndex = if (imported.value.mimeType == PDF_MIME_TYPE) 0 else null,
-                        )
-                        if (commit(DocumentCommand.UpdateBackground(target.first, target.second, before, after), true)) {
-                            mutableState.update { it.copy(backgroundResource = imported.value) }
-                        }
+                val resource = (backgroundResources.import(mimeType, input) as? DomainResult.Success)?.value
+                val asset = resource?.let { inspectAsset(it, snapshot.pageSize) }
+                if (resource == null || asset == null) {
+                    mutableState.update { it.copy(isSaving = false) }
+                    effectsChannel.send(EditorUiEffect.ShowMessage(R.string.editor_import_background_failed))
+                    return@withLock
+                }
+                val (documentId, pageId) = if (snapshot.documentId != null && snapshot.pageId != null) {
+                    snapshot.documentId to requireNotNull(snapshot.pageId)
+                } else ensureDocument() ?: return@withLock
+                when (asset) {
+                    is ImportedAsset.Image -> {
+                        val background = PageBackground.Asset(resource.id, BackgroundAssetKind.IMAGE, null)
+                        commit(DocumentCommand.UpdateBackground(documentId, pageId, snapshot.background, background), true)
                     }
-                    is DomainResult.Failure -> {
-                        mutableState.update { it.copy(isSaving = false) }
-                        effectsChannel.send(EditorUiEffect.ShowMessage(R.string.editor_import_background_failed))
+                    is ImportedAsset.Pdf -> {
+                        when (val result = documents.importPdf(documentId, pageId, resource.id, asset.pageCount)) {
+                            is DomainResult.Success -> acceptCommand(result.value, recordHistory = true)
+                            is DomainResult.Failure -> {
+                                mutableState.update { it.copy(isSaving = false) }
+                                showWriteFailure(result.error)
+                            }
+                        }
                     }
                 }
             }
@@ -500,7 +503,7 @@ class EditorViewModel @Inject constructor(
                 val command = history.commandToUndo() ?: return@withLock
                 if (commit(command, recordHistory = false)) {
                     history.confirmUndo()
-                    discardDocumentIfCanvasIsEmpty(command.documentId)
+                    if (command !is DocumentCommand.ImportPdf) discardDocumentIfCanvasIsEmpty(command.documentId)
                 }
                 updateHistoryState()
             }
@@ -876,6 +879,10 @@ class EditorViewModel @Inject constructor(
                         isSaving = false,
                     )
                 }
+                is DocumentCommand.ImportPdf -> current.copy(
+                    background = if (command.pageId == current.pageId) command.background else current.background,
+                    isSaving = false,
+                )
                 is DocumentCommand.UpdateBackground -> current.copy(
                     background = if (command.pageId == current.pageId) command.after else current.background,
                     isSaving = false,

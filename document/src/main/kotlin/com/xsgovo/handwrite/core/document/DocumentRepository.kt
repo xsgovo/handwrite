@@ -11,6 +11,7 @@ import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.Page
 import com.xsgovo.handwrite.core.model.PageId
 import com.xsgovo.handwrite.core.model.LogicalSize
+import com.xsgovo.handwrite.core.model.ResourceId
 import kotlinx.coroutines.flow.Flow
 
 /** 文档、页面与元素数据的读写契约；失败统一以 [DomainResult] 报告。 */
@@ -35,6 +36,14 @@ interface DocumentRepository {
     ): DomainResult<DocumentId>
 
     suspend fun updateLayout(documentId: DocumentId, layout: NoteLayout): DomainResult<Unit>
+
+    /** 首页作为目标页背景，其余页紧接目标页插入，返回包含实际页面 ID 的可逆命令。 */
+    suspend fun importPdf(
+        documentId: DocumentId,
+        pageId: PageId,
+        resourceId: ResourceId,
+        pageCount: Int,
+    ): DomainResult<DocumentCommand.ImportPdf>
 
     suspend fun deleteDocument(documentId: DocumentId): DomainResult<Unit>
 

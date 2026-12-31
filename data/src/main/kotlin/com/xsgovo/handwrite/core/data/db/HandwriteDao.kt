@@ -94,6 +94,9 @@ interface HandwriteDao {
         "WHERE p.documentId = :documentId AND (:pageId IS NULL OR e.pageId = :pageId) AND e.type = 'IMAGE'")
     suspend fun findImages(documentId: Long, pageId: Long?): List<PageElementEntity>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM page_elements WHERE pageId = :pageId)")
+    suspend fun hasElements(pageId: Long): Boolean
+
     @Query("DELETE FROM page_elements WHERE pageId = :pageId AND id IN (:ids)")
     suspend fun deleteElements(pageId: Long, ids: List<Long>): Int
 

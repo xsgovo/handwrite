@@ -15,7 +15,9 @@ import com.xsgovo.handwrite.core.document.DocumentCommand
 import com.xsgovo.handwrite.core.document.DocumentRepository
 import com.xsgovo.handwrite.core.document.EpochClock
 import com.xsgovo.handwrite.core.model.DisplayName
+import com.xsgovo.handwrite.core.model.BackgroundAssetKind
 import com.xsgovo.handwrite.core.model.ImageElement
+import com.xsgovo.handwrite.core.model.ResourceId
 import com.xsgovo.handwrite.core.model.Document
 import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.DocumentSnapshot
@@ -121,8 +123,10 @@ class RoomDocumentRepository(
         previousOrder: Long,
         size: LogicalSize,
         background: PageBackground,
+        restoreId: PageId? = null,
     ): Page {
         val entity = PageEntity(
+            id = restoreId?.value ?: 0,
             documentId = documentId.value,
             orderKey = previousOrder + ORDER_STEP,
             logicalWidth = size.width,
@@ -202,6 +206,63 @@ class RoomDocumentRepository(
         }
     }
 
+    override suspend fun importPdf(
+        documentId: DocumentId,
+        pageId: PageId,
+        resourceId: ResourceId,
+        pageCount: Int,
+    ): DomainResult<DocumentCommand.ImportPdf> = guardedWrite {
+        database.withTransaction {
+            require(pageCount > 0)
+            val pages = dao.findPages(documentId.value)
+            val first = pages.firstOrNull { it.id == pageId.value }?.toDomain() ?: throw MissingPageException()
+            val inserted = insertPdfPages(first, pages, resourceId, pageCount - 1)
+            val command = DocumentCommand.ImportPdf(documentId, pageId, first.background, resourceId, inserted)
+            applyInTransaction(DocumentCommand.UpdateBackground(documentId, pageId, first.background, command.background))
+            command
+        }
+    }
+
+    private suspend fun insertPdfPages(
+        first: Page,
+        pages: List<PageEntity>,
+        resourceId: ResourceId,
+        count: Int,
+        restoreIds: List<PageId>? = null,
+    ): List<PageId> {
+        if (count == 0) return emptyList()
+        // 倒序腾出连续位置，避免触发 (documentId, orderKey) 唯一索引。
+        for (page in pages.asReversed()) {
+            if (page.orderKey <= first.orderKey) break
+            dao.updatePageOrderKey(page.id, page.orderKey + count * ORDER_STEP)
+        }
+        return List(count) { index ->
+            insertPage(
+                first.documentId, first.orderKey + index * ORDER_STEP, first.size,
+                PageBackground.Asset(resourceId, BackgroundAssetKind.PDF, index + 1),
+                restoreIds?.get(index),
+            ).id
+        }
+    }
+
+    private suspend fun replayPdf(command: DocumentCommand.ImportPdf) {
+        val pages = dao.findPages(command.documentId.value)
+        val first = pages.firstOrNull { it.id == command.pageId.value }?.toDomain() ?: throw MissingPageException()
+        if (command.removing) {
+            val byId = pages.associateBy { it.id }
+            for (id in command.inserted) {
+                val page = byId[id.value]?.toDomain() ?: throw MissingPageException()
+                if (dao.hasElements(id.value)) throw MissingPageException()
+                dao.replaceLastActivePageIfDeleted(command.documentId.value, id.value, first.id.value)
+                dao.deletePage(id.value)
+                page.background.resourceIdOrNull()?.let { requireResourceReference(it.value, -1) }
+            }
+        } else {
+            insertPdfPages(first, pages, command.resourceId, command.inserted.size, command.inserted)
+        }
+        applyInTransaction(DocumentCommand.UpdateBackground(first.documentId, first.id, first.background, command.background))
+    }
+
     override suspend fun applyWithPages(
         documentId: DocumentId,
         throughIndex: Int,
@@ -227,10 +288,13 @@ class RoomDocumentRepository(
     }
 
     private suspend fun applyInTransaction(command: DocumentCommand) {
-        for (pageId in command.pageIds) {
-            if (dao.findDocumentIdForPage(pageId.value) != command.documentId.value) throw MissingPageException()
+        if (command !is DocumentCommand.ImportPdf) {
+            for (pageId in command.pageIds) {
+                if (dao.findDocumentIdForPage(pageId.value) != command.documentId.value) throw MissingPageException()
+            }
         }
         when (command) {
+            is DocumentCommand.ImportPdf -> return replayPdf(command)
             is DocumentCommand.ReplaceElements -> {
                 command.removed.groupBy { it.pageId }.forEach { (pageId, elements) ->
                     elements.chunked(900).forEach { batch ->

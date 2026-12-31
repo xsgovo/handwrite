@@ -4,6 +4,8 @@ import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PageElement
 import com.xsgovo.handwrite.core.model.PageId
+import com.xsgovo.handwrite.core.model.ResourceId
+import com.xsgovo.handwrite.core.model.BackgroundAssetKind
 
 /** 可逆的文档修改命令；元素与背景的修改以命令表达，供撤销/重做重放。 */
 sealed interface DocumentCommand {
@@ -33,6 +35,20 @@ sealed interface DocumentCommand {
 
         override fun estimatedBytes(): Long =
             (removed.sumOf(PageElement::estimatedBytes) + added.sumOf(PageElement::estimatedBytes)).toLong()
+    }
+
+    data class ImportPdf(
+        override val documentId: DocumentId,
+        val pageId: PageId,
+        val before: PageBackground,
+        val resourceId: ResourceId,
+        val inserted: List<PageId>,
+        val removing: Boolean = false,
+    ) : DocumentCommand {
+        override val pageIds = inserted.toMutableSet().apply { add(pageId) }
+        val background get() = if (removing) before else PageBackground.Asset(resourceId, BackgroundAssetKind.PDF, 0)
+        override fun inverse() = copy(removing = !removing)
+        override fun estimatedBytes(): Long = 256L + inserted.size * 32L
     }
 
     data class UpdateBackground(
