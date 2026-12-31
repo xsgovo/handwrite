@@ -1,14 +1,18 @@
 package com.xsgovo.handwrite.feature.editor
 
-import android.view.MotionEvent
 import android.util.Log
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -32,6 +36,7 @@ import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,6 +59,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 // androidx.ink.strokes.Stroke 占用了 Stroke 名称，drawscope 的描边参数用别名引入。
 import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
@@ -63,7 +69,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -197,7 +205,11 @@ internal fun HandwriteCanvas(
     fun pageExtent() = if (verticalTurn) canvasSize.height else canvasSize.width
     val gapPx = with(density) { NEIGHBOR_PAGE_GAP_DP.dp.toPx() }
     var scroll by remember(canvasSession, layout) { mutableStateOf<Double?>(null) }
-    var userScroll by remember(canvasSession, layout) { mutableStateOf<Double?>(null) }
+    var flingJob by remember(canvasSession, layout) { mutableStateOf<Job?>(null) }
+    val decay = rememberSplineBasedDecay<Float>()
+    DisposableEffect(canvasSession, layout, zoomLocked, zoomPercent, canvasSize) {
+        onDispose { flingJob?.cancel() }
+    }
     val activeId = (surface as? EditorSurface.Page)?.pageId
     val viewport = CanvasViewport.create(
         canvasSize, pageSize, zoomPercent / 100f, pan, layout, pages, pageIndex, activeId, scroll,
@@ -206,26 +218,15 @@ internal fun HandwriteCanvas(
     val currentViewport by rememberUpdatedState(viewport)
     val focusCallback by rememberUpdatedState(onFocusPage)
     // 面板跳转以目标页为起点。滚动和落笔只更新当前页，不重置手势或视口。
-    LaunchedEffect(canvasSession, layout, pageIndex, canvasSize, zoomPercent, pageCount) {
-        if (infinite && canvasSize != IntSize.Zero && (pageIndex != null || surface == null)) {
-            scroll = viewport.position
-        }
+    if (infinite && canvasSize != IntSize.Zero && (pageIndex != null || scroll != null) && scroll != viewport.position) {
+        SideEffect { scroll = viewport.position }
     }
+    val scrollbar = viewport.scrollbar(canvasSize, density)
+    val currentScrollbar by rememberUpdatedState(scrollbar)
+    val context = LocalContext.current
+    val flingConfig = remember(context) { ViewConfiguration.get(context) }
     val blankTail = infinite && pageCount > 0 && viewport.first.index >= pageCount
     LaunchedEffect(blankTail) { onBlankTailChanged(blankTail) }
-    LaunchedEffect(userScroll) {
-        if (infinite && userScroll != null && pageCount > 0) {
-            val center = canvasSize.height / 2f
-            val nearest = viewport.slots.filter { it.pageId != null }
-                .minByOrNull { abs(it.transform.pageRect.center.y - center) }
-            val id = when {
-                viewport.position == 0.0 -> pages.first().page.id
-                nearest == null -> pages.last().page.id
-                else -> nearest.pageId
-            }
-            if (id != null && id != activeId) focusCallback(id)
-        }
-    }
     val pageSwipeThresholdPx = with(density) { PAGE_SWIPE_COMMIT_THRESHOLD_DP.dp.toPx() }
     val panModeSlopPx = with(density) { PAN_MODE_SLOP_DP.dp.toPx() }
     val scope = rememberCoroutineScope()
@@ -401,14 +402,41 @@ internal fun HandwriteCanvas(
         if (delta != Offset.Zero) pan = currentTransform.clampPan(pan + delta)
     }
 
+    fun scrollTo(position: Double) {
+        val view = currentViewport
+        val next = position.coerceIn(0.0, view.maxPosition)
+        if (next == (scroll ?: view.position)) return
+        scroll = next
+        val pagesNow = currentPages
+        if (pagesNow.isEmpty()) return
+        val index = if (next == 0.0) 0 else (next + canvasSize.height / (2.0 * view.stepPx)).toInt()
+        val id = pagesNow[index.coerceAtMost(pagesNow.lastIndex)].page.id
+        if (id != currentActiveId) focusCallback(id)
+    }
+
+    fun scrollBy(dy: Float) {
+        val view = currentViewport
+        scrollTo((scroll ?: view.position) - dy / view.stepPx)
+    }
+
+    fun fling(velocity: Float) {
+        flingJob = scope.launch {
+            var previous = 0f
+            AnimationState(initialValue = 0f, initialVelocity = velocity).animateDecay(decay) {
+                scrollBy(value - previous)
+                previous = value
+                val position = scroll ?: currentViewport.position
+                if ((velocity > 0 && position <= 0.0) ||
+                    (velocity < 0 && position >= currentViewport.maxPosition)
+                ) cancelAnimation()
+            }
+        }
+    }
+
     // 放大时先平移到边缘，剩余位移沿翻页轴拖动整页。待添加页没有平移空间。
     fun applyPanDeltaWithPageDrag(delta: Offset) {
         if (infinite) {
-            val view = currentViewport
-            if (delta.y != 0f) {
-                scroll = view.scrollBy(scroll ?: view.position, delta.y)
-                userScroll = scroll
-            }
+            if (delta.y != 0f) scrollBy(delta.y)
             applyPanDelta(Offset(delta.x, 0f))
             return
         }
@@ -434,11 +462,18 @@ internal fun HandwriteCanvas(
     // 导致橡皮光标显示新大小而实际擦除仍按旧大小计算。
     // canvasSession 也在 key 中：切面重置会话状态后，闭包必须重新捕获新的状态对象。
     val gestureModifier = Modifier.pointerInput(canvasSession, layout, tool, eraserMode, eraserSize, inputMode, sideButtonAction) {
+        val tracker = if (infinite) VelocityTracker() else null
         awaitEachGesture {
             var previousCentroid: Offset? = null
             var previousSpan = 0f
             var initialSpan = 0f
             var accumulatedPanPx = 0f
+            var pendingPan = Offset.Zero
+            var thumbDrag: CanvasScrollbar? = null
+            tracker?.resetTracking()
+            var canFling = false
+            var lastMotionTime = 0L
+            var releaseTime = 0L
             var gestureMode: TwoFingerGestureMode? = null
             var gestureZoom = currentZoom
             var sideActionHandled = false
@@ -450,6 +485,32 @@ internal fun HandwriteCanvas(
                 val pressed = event.changes.filter { it.pressed }
 
                 val motionEvent = event.motionEvent
+                if (infinite) {
+                    val change = event.changes.first()
+                    releaseTime = change.uptimeMillis
+                    if (pressed.any { !it.previousPressed }) {
+                        flingJob?.cancel()
+                        canFling = false
+                    }
+                    // 仅从滑块处开始的触摸或鼠标拖动接管导航，笔尖仍可在纸边书写。
+                    if (!currentZoomLocked && !change.previousPressed && change.pressed && pressed.size == 1 &&
+                        (change.type == PointerType.Touch || change.type == PointerType.Mouse)
+                    ) {
+                        thumbDrag = currentScrollbar?.takeIf {
+                            change.position.x >= size.width - 20.dp.toPx() &&
+                                change.position.y in it.thumb.top..it.thumb.bottom
+                        }
+                    }
+                    val bar = thumbDrag
+                    if (bar != null) {
+                        if (!currentZoomLocked && change.previousPressed && pressed.size <= 1) {
+                            val dy = change.positionChange().y
+                            scrollTo((scroll ?: currentViewport.position) + dy * bar.pagesPerPixel)
+                        }
+                        event.changes.forEach { it.consume() }
+                        continue
+                    }
+                }
                 val sidePressed = motionEvent?.buttonState?.and(
                     MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY,
                 ) != 0
@@ -477,6 +538,13 @@ internal fun HandwriteCanvas(
                         pressed[0].position.y - pressed[1].position.y,
                     )
                     val centroidDelta = previousCentroid?.let { centroid - it }
+                    if (infinite) {
+                        if (previousCentroid == null) tracker?.resetTracking()
+                        tracker?.addPosition(releaseTime, centroid)
+                        lastMotionTime = releaseTime
+                        // 判断缩放或平移期间暂存位移，锁定平移后补上起滑距离。
+                        if (gestureMode == null && centroidDelta != null) pendingPan += centroidDelta
+                    }
                     // 平移与缩放互斥：以手势起点为基准判定意图，先到阈值者锁定模式，
                     // 锁定后整个手势不再切换，捏合时不拖动页面，拖动时不缩放。
                     accumulatedPanPx += centroidDelta?.let { delta -> hypot(delta.x, delta.y) } ?: 0f
@@ -486,11 +554,17 @@ internal fun HandwriteCanvas(
                         initialSpan = initialSpan,
                         span = span,
                         accumulatedPanPx = accumulatedPanPx,
-                        panSlopPx = panModeSlopPx,
+                        panSlopPx = if (infinite) viewConfiguration.touchSlop else panModeSlopPx,
                     )
                     when (gestureMode) {
                         TwoFingerGestureMode.PAN -> {
-                            centroidDelta?.let(::applyPanDeltaWithPageDrag)
+                            canFling = true
+                            if (pendingPan != Offset.Zero) {
+                                applyPanDeltaWithPageDrag(pendingPan)
+                                pendingPan = Offset.Zero
+                            } else {
+                                centroidDelta?.let(::applyPanDeltaWithPageDrag)
+                            }
                         }
                         TwoFingerGestureMode.ZOOM -> {
                             if (previousSpan > 0f && span > 0f) {
@@ -536,6 +610,11 @@ internal fun HandwriteCanvas(
                         // 点击子按钮时让事件正常传递，在卡片上反向滑动同样能返回上一页。
                         navigationPointer && contactActive -> {
                             if (inkingEnabledState) {
+                                if (infinite && gestureMode == null && change.pressed) {
+                                    tracker?.addPosition(change.uptimeMillis, change.position)
+                                    lastMotionTime = change.uptimeMillis
+                                    canFling = true
+                                }
                                 val delta = change.positionChange()
                                 change.consume()
                                 if (!currentZoomLocked) applyPanDeltaWithPageDrag(delta)
@@ -587,6 +666,14 @@ internal fun HandwriteCanvas(
                     }
                 }
             } while (event.changes.any { it.pressed })
+
+            if (tracker != null && canFling && !currentZoomLocked &&
+                releaseTime - lastMotionTime < FLING_PAUSE_MILLIS
+            ) {
+                val max = flingConfig.scaledMaximumFlingVelocity.toFloat()
+                val velocity = tracker.calculateVelocity().y.coerceIn(-max, max)
+                if (abs(velocity) >= flingConfig.scaledMinimumFlingVelocity) fling(velocity)
+            }
 
             // 只有缩放手势需要复位缩放控件的激活状态；平移手势从未激活过它。
             if (gestureMode == TwoFingerGestureMode.ZOOM) zoomGestureActive = false
@@ -748,24 +835,22 @@ internal fun HandwriteCanvas(
     // 透明背景的页面以半透明的主题底色显示：跟随主题色相的同时透出桌面，比实底更通透；
     // 导出仍为真透明，由 PageRenderEngine 负责。
     val transparentPageColor = MaterialTheme.colorScheme.surface.copy(alpha = TRANSPARENT_PAGE_FILL_ALPHA)
-    val maskPath = remember(canvasSize, viewport.slots) {
+    // 连续纸面只需遮住外沿，滚动时页缝移动不需要重建湿墨遮罩。
+    val paperTop = transform.pageRect.top.coerceAtLeast(0f)
+    val paperBottom = viewport.slots.last().transform.pageRect.bottom.coerceAtMost(canvasSize.height.toFloat())
+    val paperLeft = transform.pageRect.left
+    val paperRight = transform.pageRect.right
+    val maskPath = remember(canvasSize, paperLeft, paperRight, paperTop, paperBottom) {
         Path().apply {
             val width = canvasSize.width.toFloat()
             val height = canvasSize.height.toFloat()
             fun mask(left: Float, top: Float, right: Float, bottom: Float) {
                 if (right > left && bottom > top) addRect(Rect(left, top, right, bottom))
             }
-            var cursor = 0f
-            for (slot in viewport.slots) {
-                val rect = slot.transform.pageRect
-                val top = rect.top.coerceIn(0f, height)
-                val bottom = rect.bottom.coerceIn(0f, height)
-                mask(0f, cursor, width, top)
-                mask(0f, top, rect.left, bottom)
-                mask(rect.right, top, width, bottom)
-                cursor = bottom
-            }
-            mask(0f, cursor, width, height)
+            mask(0f, 0f, width, paperTop)
+            mask(0f, paperTop, paperLeft, paperBottom)
+            mask(paperRight, paperTop, width, paperBottom)
+            mask(0f, paperBottom, width, height)
         }
     }
 
@@ -866,6 +951,7 @@ internal fun HandwriteCanvas(
                         }
                     }
                     if (pageInk.isNotEmpty()) {
+                        if (infinite && scroll == null) scroll = viewport.position
                         strokesCallback(pageInk, removeCompletedFromPending)
                     } else {
                         removeCompletedFromPending()
@@ -909,6 +995,17 @@ internal fun HandwriteCanvas(
                 }
             }
         }
+        }
+        if (scrollbar != null) {
+            val thumb = scrollbar.thumb
+            val color = MaterialTheme.colorScheme.onSurface
+            val outline = MaterialTheme.colorScheme.surface
+            Canvas(Modifier.fillMaxSize()) {
+                val start = Offset(thumb.center.x, thumb.top + thumb.width / 2)
+                val end = Offset(thumb.center.x, thumb.bottom - thumb.width / 2)
+                drawLine(outline.copy(alpha = 0.7f), start, end, thumb.width + 2.dp.toPx(), StrokeCap.Round)
+                drawLine(color.copy(alpha = 0.55f), start, end, thumb.width, StrokeCap.Round)
+            }
         }
         ZoomControlsOverlay(
             // 待添加虚拟页固定 100% 渲染：缩放控件在那里没有意义。
@@ -1033,6 +1130,7 @@ private fun DrawScope.drawPaperLayer(
     }
 }
 
+private const val FLING_PAUSE_MILLIS = 80L
 private const val ZOOM_BUTTON_STEP = 25
 private const val ZOOM_CONTROLS_HIDE_DELAY_MILLIS = 1_800L
 private const val PAGE_INDICATOR_HIDE_DELAY_MILLIS = 1_800L

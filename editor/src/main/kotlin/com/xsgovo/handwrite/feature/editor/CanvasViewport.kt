@@ -2,7 +2,9 @@ package com.xsgovo.handwrite.feature.editor
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import com.xsgovo.handwrite.core.model.LogicalPoint
@@ -18,6 +20,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal data class PageInk(val index: Int, val pageId: PageId?, val samples: List<StrokeSample>)
+
+internal data class CanvasScrollbar(val thumb: Rect, val pagesPerPixel: Double)
 
 internal data class CanvasSlot(
     val index: Int,
@@ -38,10 +42,24 @@ internal class CanvasViewport(
     val slots: List<CanvasSlot>,
     val position: Double,
     val stepPx: Float,
+    val maxPosition: Double = 0.0,
 ) {
     val first get() = slots.first()
-    fun scrollBy(from: Double, dy: Float): Double =
-        (from - dy / stepPx).coerceAtLeast(0.0)
+
+    fun scrollbar(canvas: IntSize, density: Density): CanvasScrollbar? = with(density) {
+        if (maxPosition <= 0.0) return null
+        val inset = 4.dp.toPx()
+        val track = canvas.height - 2 * inset
+        if (track <= 0f) return null
+        val visible = canvas.height / stepPx.toDouble()
+        val height = (track * visible / (maxPosition + visible)).toFloat()
+            .coerceAtLeast(minOf(40.dp.toPx(), track / 2))
+        val travel = track - height
+        if (travel <= 0f) return null
+        val top = inset + (position / maxPosition * travel).toFloat()
+        val right = canvas.width - inset
+        CanvasScrollbar(Rect(right - 6.dp.toPx(), top, right, top + height), maxPosition / travel)
+    }
 
     // 先确定纸面是否被笔形覆盖，保留完整轨迹供 Ink 重建。纸边不作为新的起笔或收笔。
     fun pageInk(stroke: Stroke): List<PageInk> {
@@ -71,9 +89,13 @@ internal class CanvasViewport(
             val scale = canvas.width.toFloat() / page.width * zoom
             val width = page.width * scale
             val height = page.height * scale
-            val scroll = position ?: (activeIndex ?: 0).toDouble()
+            // 未建档的首页也占一页。只有写入末尾预留页后才开放下一页。
+            val extent = pages.size.coerceAtLeast(1) + 1
+            val visible = canvas.height / height.toDouble()
+            val maxPosition = (extent - visible).coerceAtLeast(0.0)
+            val scroll = (position ?: (activeIndex ?: 0).toDouble()).coerceIn(0.0, maxPosition)
             val start = scroll.toInt()
-            val end = ceil(scroll + canvas.height / height).toInt()
+            val end = ceil(scroll + visible).toInt().coerceAtMost(extent)
             val limit = ((width - canvas.width) / 2f).coerceAtLeast(0f)
             val left = (canvas.width - width) / 2f + pan.x.coerceIn(-limit, limit)
             val slots = (start until end).map { index ->
@@ -86,7 +108,7 @@ internal class CanvasViewport(
                     logicalTop = (index - start) * page.height,
                 )
             }
-            return CanvasViewport(slots, scroll, height)
+            return CanvasViewport(slots, scroll, height, maxPosition)
         }
     }
 }

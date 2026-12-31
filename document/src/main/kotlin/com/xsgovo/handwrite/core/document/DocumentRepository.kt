@@ -58,7 +58,7 @@ interface DocumentRepository {
 
     suspend fun updateLastActivePage(documentId: DocumentId, pageId: PageId): DomainResult<Unit>
 
-    /** 在同一事务中补齐到指定索引，以实际页面 ID 构造并执行元素命令，返回值用于撤销。 */
+    /** 在同一事务中最多追加一页，以实际页面 ID 构造并执行元素命令。目标索引不允许跳过空页。 */
     suspend fun applyWithPages(
         documentId: DocumentId,
         throughIndex: Int,

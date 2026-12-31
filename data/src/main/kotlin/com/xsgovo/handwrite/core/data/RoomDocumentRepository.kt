@@ -200,8 +200,8 @@ class RoomDocumentRepository(
     ): DomainResult<DocumentCommand.ReplaceElements> = guardedWrite {
         database.withTransaction {
             val pages = dao.findPages(documentId.value).mapTo(mutableListOf()) { it.toDomain() }
-            if (pages.isEmpty()) throw MissingPageException()
-            while (pages.size <= throughIndex) {
+            if (pages.isEmpty() || throughIndex !in 0..pages.size) throw MissingPageException()
+            if (throughIndex == pages.size) {
                 val last = pages.last()
                 pages += insertPage(documentId, last.orderKey, last.size, background)
             }
