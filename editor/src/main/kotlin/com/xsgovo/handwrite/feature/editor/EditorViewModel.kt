@@ -182,6 +182,9 @@ class EditorViewModel @Inject constructor(
                         pressureSensitivity = settings.pressureSensitivity,
                         sideButtonAction = settings.sideButtonAction,
                         backBehavior = settings.backBehavior,
+                        layout = if (restoreToolState && current.documentId == null && openedDocumentId == null) {
+                            settings.defaultNoteLayout
+                        } else current.layout,
                         pageSize = if (current.documentId == null) settings.defaultPageTemplate.size else current.pageSize,
                         background = if (current.documentId == null) settings.defaultBackground else current.background,
                     )
@@ -202,16 +205,21 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             writeMutex.withLock {
                 val current = mutableState.value
-                if (layout == current.layout) return@withLock
-                current.documentId?.let { id ->
+                if (layout != current.layout && current.documentId != null) {
+                    val id = current.documentId
                     val result = documents.updateLayout(id, layout)
                     if (result is DomainResult.Failure) {
                         showWriteFailure(result.error)
                         return@withLock
                     }
                 }
-                if (current.onPendingAddPage) exitPendingAddPage()
-                mutableState.update { it.copy(layout = layout, canvasSession = it.canvasSession + 1) }
+                if (layout != current.layout) {
+                    if (current.onPendingAddPage) exitPendingAddPage()
+                    mutableState.update { it.copy(layout = layout, canvasSession = it.canvasSession + 1) }
+                }
+                // 在空白画布上选择风格也要保存，无需先创建一份文档。
+                val saved = settingsRepository.update { it.copy(defaultNoteLayout = layout) }
+                if (saved is DomainResult.Failure) showWriteFailure(saved.error)
             }
         }
     }

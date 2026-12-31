@@ -28,6 +28,14 @@ message AppSettingsPayload {
   optional DefaultBackgroundStyleSetting default_background_style = 20;
   optional bool dynamic_color = 18;
   reserved 21;
+  NoteLayoutSetting default_note_layout = 22;
+}
+
+enum NoteLayoutSetting {
+  NOTE_LAYOUT_UNSPECIFIED = 0;
+  NOTE_LAYOUT_HORIZONTAL = 1;
+  NOTE_LAYOUT_VERTICAL = 2;
+  NOTE_LAYOUT_INFINITE = 3;
 }
 
 enum InputMode { INPUT_MODE_UNSPECIFIED = 0; INPUT_MODE_FINGER = 1; INPUT_MODE_STYLUS = 2; }

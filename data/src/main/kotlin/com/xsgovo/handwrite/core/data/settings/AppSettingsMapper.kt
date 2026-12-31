@@ -7,6 +7,7 @@ import com.xsgovo.handwrite.core.model.CompressionQuality
 import com.xsgovo.handwrite.core.model.ExportResolution
 import com.xsgovo.handwrite.core.model.ImageFormat
 import com.xsgovo.handwrite.core.model.InputMode
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PageTemplate
 import com.xsgovo.handwrite.core.model.PatternType
@@ -72,6 +73,11 @@ internal fun AppSettingsPayload.toDomain(): AppSettings {
         pickerCandidates = candidates,
         widthSteps = widths,
         activeWidthSlot = activeWidth,
+        defaultNoteLayout = when (defaultNoteLayout) {
+            NoteLayoutSetting.NOTE_LAYOUT_VERTICAL -> NoteLayout.VERTICAL
+            NoteLayoutSetting.NOTE_LAYOUT_INFINITE -> NoteLayout.INFINITE
+            else -> defaults.defaultNoteLayout
+        },
         defaultPageTemplate = when (defaultPageTemplate) {
             PageTemplateSetting.PAGE_TEMPLATE_THREE_BY_FOUR -> PageTemplate.THREE_BY_FOUR
             PageTemplateSetting.PAGE_TEMPLATE_FOUR_BY_THREE -> PageTemplate.FOUR_BY_THREE
@@ -167,6 +173,13 @@ internal fun AppSettings.toProto(): AppSettingsPayload = AppSettingsPayload.newB
     .addAllPickerCandidates(pickerCandidates)
     .addAllWidthSteps(widthSteps)
     .setActiveWidthSlot(activeWidthSlot)
+    .setDefaultNoteLayout(
+        when (defaultNoteLayout) {
+            NoteLayout.HORIZONTAL -> NoteLayoutSetting.NOTE_LAYOUT_HORIZONTAL
+            NoteLayout.VERTICAL -> NoteLayoutSetting.NOTE_LAYOUT_VERTICAL
+            NoteLayout.INFINITE -> NoteLayoutSetting.NOTE_LAYOUT_INFINITE
+        },
+    )
     .setDefaultPageTemplate(
         when (defaultPageTemplate) {
             PageTemplate.LEGACY_PORTRAIT -> PageTemplateSetting.PAGE_TEMPLATE_LEGACY_PORTRAIT

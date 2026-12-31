@@ -18,6 +18,7 @@ data class AppSettings(
     val activeWidthSlot: Int = 1,
     val defaultPageTemplate: PageTemplate = PageTemplate.LEGACY_PORTRAIT,
     val defaultBackground: PageBackground = PageBackground.Solid(),
+    val defaultNoteLayout: NoteLayout = NoteLayout.HORIZONTAL,
 ) {
     init {
         require(colorSlots.isNotEmpty())
