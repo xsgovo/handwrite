@@ -95,8 +95,14 @@ class PageRenderEngine(
 
         val scaleX = width.toFloat() / page.size.width
         val scaleY = height.toFloat() / page.size.height
-        content.elements.filterIsInstance<StrokeElement>().forEach { stroke ->
-            drawStroke(canvas, stroke, scaleX, scaleY)
+        val saved = canvas.save()
+        try {
+            canvas.clipRect(0, 0, width, height)
+            content.elements.filterIsInstance<StrokeElement>().forEach { stroke ->
+                drawStroke(canvas, stroke, scaleX, scaleY)
+            }
+        } finally {
+            canvas.restoreToCount(saved)
         }
     }
 }

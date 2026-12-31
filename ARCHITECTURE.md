@@ -31,6 +31,7 @@
 
 ## 渲染与导出
 
+- 纸边裁剪作用于绘制结果。每个与笔形相交的页面保留同一笔的完整采样，按页转换坐标，允许带符号的页外坐标。页外采样用于重建边缘处的曲线和压力，原生包沿用有符号增量编码。画布、缩略图和导出均在纸张矩形内绘制。
 - 屏幕和缩略图使用 InkDocumentRenderer，按笔迹 ID 缓存 Ink Stroke。canvas.concat 定位笔迹，传给 Ink 渲染器的同一矩阵用于抗锯齿和纹理质量计算。光栅导出使用软件绘制，两条路径共用 PressureRendering 的压力映射。
 - PageRenderEngine 只通过背景资源契约查找文件。背景位图 LRU 容量为 2，按路径、资源类型、PDF 页码和目标尺寸缓存。PDF 按目标尺寸光栅化，图片只降采样。分享与导出在 finally 中释放渲染缓存。
 - `:app` 中 PageImageSharer 和导出任务共用图片编码。DocumentExportWorker 通过 WorkManager 执行单页图片、长图、混合 PDF 和原生包导出，通过 Hilt EntryPoint 获取依赖。长图仍需一张合成位图，限制总像素和最大高度。原生包目前只支持导出。

@@ -85,6 +85,7 @@ import com.xsgovo.handwrite.core.model.StrokeElement
 import com.xsgovo.handwrite.core.model.StrokeSample
 import com.xsgovo.handwrite.core.rendering.InkDocumentRenderer
 import com.xsgovo.handwrite.core.rendering.createInkBrush
+import com.xsgovo.handwrite.core.rendering.intersectsPage
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -249,11 +250,13 @@ fun HandwriteCanvas(
         val hits = currentStrokes.asSequence()
             .filterNot { it.id in erasedIds || it.id in pendingErasedIds }
             .filter { stroke ->
+                val tipRadius = stroke.style.width / 2f
+                val reach = radius + tipRadius
                 stroke.samples.any { candidate ->
-                    hypot(
-                        (candidate.point.x - point.x).toFloat(),
-                        (candidate.point.y - point.y).toFloat(),
-                    ) <= radius + stroke.style.width / 2f
+                    val dx = (candidate.point.x - point.x).toFloat()
+                    val dy = (candidate.point.y - point.y).toFloat()
+                    dx * dx + dy * dy <= reach * reach &&
+                        pageSize.intersectsDisk(candidate.point, tipRadius)
                 }
             }
             .map(StrokeElement::id)
@@ -320,6 +323,8 @@ fun HandwriteCanvas(
                 val pieces = splitStrokeByErasePath(
                     samples = stroke.samples,
                     erasePath = localPath,
+                    pageSize = pageSize,
+                    tipRadius = stroke.style.width / 2f,
                     hitRadius = hitRadius,
                 )
                 when {
@@ -764,41 +769,15 @@ fun HandwriteCanvas(
                 maskPath = maskPath,
                 onStrokesFinished = { completed ->
                     pendingStrokes = pendingStrokes + completed
-                    val clippedStrokes = completed.flatMap { stroke ->
-                        val samples = buildList {
-                            val scratch = StrokeInput()
-                            repeat(stroke.inputs.size) { index ->
-                                stroke.inputs.populate(index, scratch)
-                                val tilt = scratch.toTiltVector()
-                                add(
-                                    StrokeSample(
-                                        point = LogicalPoint(
-                                            scratch.x.roundToInt(),
-                                            scratch.y.roundToInt(),
-                                        ),
-                                        pressure = if (scratch.hasPressure) {
-                                            (scratch.pressure * StrokeSample.MAX_PRESSURE).roundToInt()
-                                                .coerceIn(0, StrokeSample.MAX_PRESSURE)
-                                        } else {
-                                            StrokeSample.MAX_PRESSURE
-                                        },
-                                        elapsedMillis = scratch.elapsedTimeMillis
-                                            .coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
-                                        tiltX = tilt?.first,
-                                        tiltY = tilt?.second,
-                                    ),
-                                )
-                            }
-                        }
-                        clipStrokeToPage(samples, pageSize)
-                    }
+                    val visibleStrokes = completed.filter { it.intersectsPage(pageSize) }
+                        .map { it.toSamples() }.filter { it.isNotEmpty() }
                     val removeCompletedFromPending = {
                         pendingStrokes = pendingStrokes.filterNot { pending ->
                             completed.any { it === pending }
                         }
                     }
-                    if (clippedStrokes.isNotEmpty()) {
-                        strokesCallback(clippedStrokes, removeCompletedFromPending)
+                    if (visibleStrokes.isNotEmpty()) {
+                        strokesCallback(visibleStrokes, removeCompletedFromPending)
                     } else {
                         removeCompletedFromPending()
                     }
@@ -1104,6 +1083,13 @@ internal fun isSingleFingerNavigationPointer(
 internal fun isPointerContactActive(pressed: Boolean, previousPressed: Boolean): Boolean =
     pressed || previousPressed
 
+// 纸外采样只用于保持笔形，笔尖完全在纸外时不参与橡皮命中。
+private fun LogicalSize.intersectsDisk(point: LogicalPoint, radius: Float): Boolean {
+    val dx = (point.x - point.x.coerceIn(0, width)).toFloat()
+    val dy = (point.y - point.y.coerceIn(0, height)).toFloat()
+    return dx * dx + dy * dy <= radius * radius
+}
+
 // 像素橡皮的切分规则：样本点到擦除路径（点/线段）的距离不超过命中半径（橡皮半径 + 半个
 // 笔宽）即被擦除；存留样本按原顺序分段，不足两个点的片段无法构成笔画，直接丢弃。
 internal const val MIN_PIECE_SAMPLES = 2
@@ -1111,6 +1097,8 @@ internal const val MIN_PIECE_SAMPLES = 2
 internal fun splitStrokeByErasePath(
     samples: List<StrokeSample>,
     erasePath: List<LogicalPoint>,
+    pageSize: LogicalSize,
+    tipRadius: Float,
     hitRadius: Float,
 ): List<List<StrokeSample>> {
     if (samples.isEmpty()) return emptyList()
@@ -1119,6 +1107,7 @@ internal fun splitStrokeByErasePath(
     val erased = BooleanArray(samples.size)
     var anyErased = false
     samples.forEachIndexed { index, sample ->
+        if (!pageSize.intersectsDisk(sample.point, tipRadius)) return@forEachIndexed
         val x = sample.point.x.toFloat()
         val y = sample.point.y.toFloat()
         var previousX = Float.NaN
@@ -1198,104 +1187,30 @@ internal fun isTemporaryEraserEvent(
     ) != 0
 }
 
-internal fun clipStrokeToPage(
-    samples: List<StrokeSample>,
-    pageSize: LogicalSize,
-): List<List<StrokeSample>> {
-    if (samples.isEmpty()) return emptyList()
-    if (samples.size == 1) return if (pageSize.contains(samples.single().point)) listOf(samples) else emptyList()
-
-    val clippedStrokes = mutableListOf<List<StrokeSample>>()
-    val activeStroke = mutableListOf<StrokeSample>()
-
-    fun append(sample: StrokeSample) {
-        if (activeStroke.lastOrNull()?.point != sample.point) activeStroke += sample
+private fun Stroke.toSamples(): List<StrokeSample> = buildList(inputs.size) {
+    val input = StrokeInput()
+    repeat(inputs.size) { index ->
+        inputs.populate(index, input)
+        val point = LogicalPoint(input.x.roundToInt(), input.y.roundToInt())
+        val elapsed = input.elapsedTimeMillis.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+        // 只去掉坐标取整后重复的同一时刻报点。停笔时不同时间的压力仍参与笔形计算。
+        val previous = lastOrNull()
+        if (previous?.elapsedMillis == elapsed && previous.point == point) return@repeat
+        val tilt = input.toTiltVector()
+        add(
+            StrokeSample(
+                point = point,
+                pressure = if (input.hasPressure) {
+                    (input.pressure * StrokeSample.MAX_PRESSURE).roundToInt().coerceIn(0, StrokeSample.MAX_PRESSURE)
+                } else {
+                    StrokeSample.MAX_PRESSURE
+                },
+                elapsedMillis = elapsed,
+                tiltX = tilt?.first,
+                tiltY = tilt?.second,
+            ),
+        )
     }
-
-    fun finishSegment() {
-        if (activeStroke.size >= 2) clippedStrokes += activeStroke.toList()
-        activeStroke.clear()
-    }
-
-    samples.zipWithNext().forEach { (first, second) ->
-        val clipped = clipSegmentToPage(first, second, pageSize)
-        if (clipped == null) {
-            finishSegment()
-        } else {
-            append(clipped.first)
-            append(clipped.second)
-            if (clipped.secondParameter < 1.0) finishSegment()
-        }
-    }
-    finishSegment()
-    return clippedStrokes
-}
-
-private data class ClippedSegment(
-    val first: StrokeSample,
-    val second: StrokeSample,
-    val secondParameter: Double,
-)
-
-private fun clipSegmentToPage(
-    first: StrokeSample,
-    second: StrokeSample,
-    pageSize: LogicalSize,
-): ClippedSegment? {
-    val x0 = first.point.x.toDouble()
-    val y0 = first.point.y.toDouble()
-    val dx = second.point.x - first.point.x.toDouble()
-    val dy = second.point.y - first.point.y.toDouble()
-    val boundaries = listOf(
-        -dx to x0,
-        dx to pageSize.width - x0,
-        -dy to y0,
-        dy to pageSize.height - y0,
-    )
-    var entry = 0.0
-    var exit = 1.0
-    boundaries.forEach { (delta, distance) ->
-        if (delta == 0.0) {
-            if (distance < 0.0) return null
-        } else {
-            val parameter = distance / delta
-            if (delta < 0.0) {
-                entry = maxOf(entry, parameter)
-            } else {
-                exit = minOf(exit, parameter)
-            }
-        }
-    }
-    if (entry > exit || exit < 0.0 || entry > 1.0) return null
-    val firstParameter = entry.coerceIn(0.0, 1.0)
-    val secondParameter = exit.coerceIn(0.0, 1.0)
-    return ClippedSegment(
-        first = first.interpolate(second, firstParameter, pageSize),
-        second = first.interpolate(second, secondParameter, pageSize),
-        secondParameter = secondParameter,
-    )
-}
-
-private fun StrokeSample.interpolate(
-    other: StrokeSample,
-    parameter: Double,
-    pageSize: LogicalSize,
-): StrokeSample = StrokeSample(
-    point = LogicalPoint(
-        (point.x + (other.point.x - point.x) * parameter).roundToInt().coerceIn(0, pageSize.width),
-        (point.y + (other.point.y - point.y) * parameter).roundToInt().coerceIn(0, pageSize.height),
-    ),
-    pressure = (pressure + (other.pressure - pressure) * parameter).roundToInt()
-        .coerceIn(0, StrokeSample.MAX_PRESSURE),
-    elapsedMillis = (elapsedMillis + (other.elapsedMillis - elapsedMillis) * parameter).roundToInt()
-        .coerceAtLeast(0),
-    tiltX = interpolateTilt(tiltX, other.tiltX, parameter),
-    tiltY = interpolateTilt(tiltY, other.tiltY, parameter),
-)
-
-private fun interpolateTilt(first: Int?, second: Int?, parameter: Double): Int? = when {
-    first == null || second == null -> if (parameter < 0.5) first else second
-    else -> (first + (second - first) * parameter).roundToInt()
 }
 
 internal data class CanvasPageTransform(

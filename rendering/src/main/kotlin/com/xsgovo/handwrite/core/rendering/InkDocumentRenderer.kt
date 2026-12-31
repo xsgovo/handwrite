@@ -14,12 +14,16 @@ import androidx.ink.brush.behavior.EasingFunction
 import androidx.ink.brush.behavior.ResponseNode
 import androidx.ink.brush.behavior.SourceNode
 import androidx.ink.brush.behavior.TargetNode
+import androidx.ink.geometry.AffineTransform
+import androidx.ink.geometry.ImmutableBox
 import androidx.ink.geometry.ImmutableVec
+import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import com.xsgovo.handwrite.core.model.BrushId
 import com.xsgovo.handwrite.core.model.ElementId
+import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.StrokeElement
 import kotlin.math.asin
@@ -158,6 +162,27 @@ private val squareRootEasing: EasingFunction by lazy {
         },
     )
 }
+
+// 用已成形的笔迹判定页面归属，笔尖中心在纸外时，笔锋仍可能覆盖纸面。
+fun Stroke.intersectsPage(size: LogicalSize, top: Int = 0): Boolean {
+    val bounds = shape.computeBoundingBox() ?: return false
+    val bottom = top + size.height
+    if (bounds.xMax <= 0 || bounds.xMin >= size.width || bounds.yMax <= top || bounds.yMin >= bottom) {
+        return false
+    }
+    if (bounds.xMin >= 0 && bounds.xMax <= size.width && bounds.yMin >= top && bounds.yMax <= bottom) {
+        return true
+    }
+    val paper = ImmutableBox.fromTwoPoints(
+        ImmutableVec(0f, top.toFloat()),
+        ImmutableVec(size.width.toFloat(), bottom.toFloat()),
+    )
+    return shape.intersects(paper, AffineTransform.IDENTITY)
+}
+
+// 像素擦除可能切出完全在纸外的片段，不能让它们单独留在文档里。
+fun StrokeElement.hasVisibleInk(size: LogicalSize): Boolean =
+    samples.any { size.contains(it.point) } || toInkStroke(this).intersectsPage(size)
 
 private fun toInkStroke(stroke: StrokeElement): Stroke {
     val inputs = MutableStrokeInputBatch()

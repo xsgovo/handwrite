@@ -34,6 +34,7 @@ import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
 import com.xsgovo.handwrite.core.model.StrokeElement
 import com.xsgovo.handwrite.core.model.StrokeSample
+import com.xsgovo.handwrite.core.rendering.hasVisibleInk
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import java.time.ZoneId
@@ -401,6 +402,7 @@ class EditorViewModel @Inject constructor(
                                     samples = pieceSamples,
                                 )
                             }
+                            .filter { it.hasVisibleInk(snapshot.pageSize) }
                     }
                 }
                 if (commit(
