@@ -90,8 +90,12 @@ interface HandwriteDao {
     @Query("SELECT backgroundPayload FROM pages WHERE documentId = :documentId")
     suspend fun findBackgroundsForDocument(documentId: Long): List<ByteArray>
 
+    @Query("SELECT e.* FROM page_elements e JOIN pages p ON e.pageId = p.id " +
+        "WHERE p.documentId = :documentId AND (:pageId IS NULL OR e.pageId = :pageId) AND e.type = 'IMAGE'")
+    suspend fun findImages(documentId: Long, pageId: Long?): List<PageElementEntity>
+
     @Query("DELETE FROM page_elements WHERE pageId = :pageId AND id IN (:ids)")
-    suspend fun deleteElements(pageId: Long, ids: List<Long>)
+    suspend fun deleteElements(pageId: Long, ids: List<Long>): Int
 
     @Query("DELETE FROM library_items WHERE id = :documentId AND kind = 'DOCUMENT'")
     suspend fun deleteDocument(documentId: Long): Int

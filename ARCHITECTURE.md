@@ -29,9 +29,11 @@
 ## 本地数据
 
 - `:document` 的 model 包定义文档、页面、笔迹、背景、设置、ID、几何与错误类型。document 包定义 DocumentCommand、EpochClock、DocumentRepository、SettingsRepository 和 BackgroundResourceRepository。契约不暴露 Android、Room、DataStore 或 Proto 类型。
-- `:data` 通过 PersistenceModule 绑定三个仓库。Room 事务直接完成文档写入，不增加操作日志或启动回放机制。Proto DataStore 保存设置。背景按内容哈希去重，相同路径对应相同内容，文档写入维护资源引用计数。
+- `:data` 通过 PersistenceModule 绑定三个仓库。Room 事务直接完成文档写入，不增加操作日志或启动回放机制。Proto DataStore 保存设置。背景和图片共用内容寻址资源仓库。图片使用 page_elements 独立类型及 Proto 载荷，元素增删和页面、文档删除均在同一事务内维护资源引用计数。
 
 ## 渲染与导出
+
+- 画布、缩略图、分享和导出采用相同图层顺序，共用图片变换、文字排版和擦除路径。原生包清单记录各页图片的位置、变换和资源哈希，文字和擦除范围也随包保存。
 
 - 纸边裁剪作用于绘制结果。每个与笔形相交的页面保留同一笔的完整采样，按页转换坐标，允许带符号的页外坐标。页外采样用于重建边缘处的曲线和压力，原生包沿用有符号增量编码。画布、缩略图和导出均在纸张矩形内绘制。
 - 屏幕和缩略图使用 InkDocumentRenderer，按笔迹 ID 缓存 Ink Stroke。canvas.concat 定位笔迹，传给 Ink 渲染器的同一矩阵用于抗锯齿和纹理质量计算。光栅导出使用软件绘制，两条路径共用 PressureRendering 的压力映射。

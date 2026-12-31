@@ -10,6 +10,8 @@ import com.xsgovo.handwrite.core.document.BackgroundResourceRepository
 import com.xsgovo.handwrite.core.model.BackgroundAssetKind
 import com.xsgovo.handwrite.core.model.BrushBlendMode
 import com.xsgovo.handwrite.core.model.DomainResult
+import com.xsgovo.handwrite.core.model.ImageElement
+import com.xsgovo.handwrite.core.model.TextElement
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PageContent
 import com.xsgovo.handwrite.core.model.PagePattern
@@ -100,8 +102,33 @@ class PageRenderEngine(
         val saved = canvas.save()
         try {
             canvas.clipRect(0, 0, width, height)
+            for (image in content.elements.filterIsInstance<ImageElement>()) {
+                val resource = resources.find(image.resourceId)
+                if (resource !is DomainResult.Success) continue
+                val rect = image.bounds
+                val dest = RectF(rect.left * scaleX, rect.top * scaleY, rect.right * scaleX, rect.bottom * scaleY)
+                val edge = maxOf(dest.width(), dest.height()).roundToInt().coerceAtLeast(1)
+                val key = AssetCacheKey(resource.value.absolutePath, BackgroundAssetKind.IMAGE, null, edge)
+                val bitmap = assetCache[key] ?: decodeImage(key.path, edge).also { assetCache[key] = it }
+                val imageSave = canvas.save()
+                canvas.scale(scaleX, scaleY)
+                canvas.drawPlacedImage(image, bitmap)
+                canvas.restoreToCount(imageSave)
+            }
+            val textSave = canvas.save()
+            canvas.scale(scaleX, scaleY)
+            content.elements.filterIsInstance<TextElement>().forEach { PageText(it).draw(canvas) }
+            canvas.restoreToCount(textSave)
             content.elements.filterIsInstance<StrokeElement>().forEach { stroke ->
-                drawStroke(canvas, stroke, scaleX, scaleY)
+                if (stroke.erasures.isEmpty()) {
+                    drawStroke(canvas, stroke, scaleX, scaleY)
+                } else {
+                    val strokeSave = canvas.save()
+                    canvas.scale(scaleX, scaleY)
+                    stroke.erasures.forEach { canvas.clipOutPath(it.outline()) }
+                    drawStroke(canvas, stroke, 1f, 1f)
+                    canvas.restoreToCount(strokeSave)
+                }
             }
         } finally {
             canvas.restoreToCount(saved)

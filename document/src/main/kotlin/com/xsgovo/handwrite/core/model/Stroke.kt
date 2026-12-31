@@ -52,12 +52,19 @@ interface PageElement {
     val orderKey: Long
 }
 
+data class ErasePath(val diameter: Int, val points: List<LogicalPoint>) {
+    init {
+        require(diameter > 0 && points.isNotEmpty())
+    }
+}
+
 data class StrokeElement(
     override val id: ElementId,
     override val pageId: PageId,
     override val orderKey: Long,
     val style: BrushStyle,
     val samples: List<StrokeSample>,
+    val erasures: List<ErasePath> = emptyList(),
 ) : PageElement {
     init {
         require(samples.isNotEmpty())

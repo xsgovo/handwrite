@@ -6,6 +6,9 @@ import com.xsgovo.handwrite.core.data.proto.BackgroundPayload
 import com.xsgovo.handwrite.core.data.proto.BackgroundTransformPayload
 import com.xsgovo.handwrite.core.data.proto.BrushBlendMode
 import com.xsgovo.handwrite.core.data.proto.LogicalRectPayload
+import com.xsgovo.handwrite.core.data.proto.ImageElementPayload
+import com.xsgovo.handwrite.core.data.proto.TextElementPayload
+import com.xsgovo.handwrite.core.data.proto.ErasePathPayload
 import com.xsgovo.handwrite.core.data.proto.PatternBackgroundPayload
 import com.xsgovo.handwrite.core.data.proto.SolidBackgroundPayload
 import com.xsgovo.handwrite.core.data.proto.StrokePayload
@@ -17,6 +20,12 @@ import com.xsgovo.handwrite.core.model.BrushId
 import com.xsgovo.handwrite.core.model.BrushStyle
 import com.xsgovo.handwrite.core.model.LogicalPoint
 import com.xsgovo.handwrite.core.model.LogicalRect
+import com.xsgovo.handwrite.core.model.ElementId
+import com.xsgovo.handwrite.core.model.ErasePath
+import com.xsgovo.handwrite.core.model.ImageElement
+import com.xsgovo.handwrite.core.model.PageId
+import com.xsgovo.handwrite.core.model.StrokeElement
+import com.xsgovo.handwrite.core.model.TextElement
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PatternType
 import com.xsgovo.handwrite.core.model.PressureSensitivity
@@ -25,8 +34,38 @@ import com.xsgovo.handwrite.core.model.StrokeSample
 
 object PayloadCodec {
     const val STROKE_PAYLOAD_VERSION = 1
+    const val IMAGE_PAYLOAD_VERSION = 1
 
-    fun encodeStroke(style: BrushStyle, samples: List<StrokeSample>): ByteArray {
+    const val TEXT_PAYLOAD_VERSION = 1
+
+    private fun LogicalRect.payload() = LogicalRectPayload.newBuilder()
+        .setLeft(left).setTop(top).setRight(right).setBottom(bottom).build()
+
+    private fun LogicalRectPayload.rect() = LogicalRect(left, top, right, bottom)
+
+    fun encodeImage(image: ImageElement): ByteArray =
+        ImageElementPayload.newBuilder()
+            .setResourceId(image.resourceId.value)
+            .setBounds(image.bounds.payload()).setRotation(image.rotation).setCrop(image.crop.payload())
+            .build().toByteArray()
+
+    fun decodeImage(bytes: ByteArray, id: ElementId, pageId: PageId, order: Long): ImageElement {
+        val image = ImageElementPayload.parseFrom(bytes)
+        return ImageElement(id, pageId, order, ResourceId(image.resourceId), image.bounds.rect(), image.rotation,
+            if (image.hasCrop()) image.crop.rect() else ImageElement.FULL_IMAGE)
+    }
+
+    fun encodeText(element: TextElement): ByteArray = TextElementPayload.newBuilder()
+        .setX(element.origin.x).setY(element.origin.y).setWidth(element.width)
+        .setFontSize(element.fontSize).setArgb(element.argb).setText(element.text).build().toByteArray()
+
+    fun decodeText(bytes: ByteArray, id: ElementId, pageId: PageId, order: Long): TextElement {
+        val text = TextElementPayload.parseFrom(bytes)
+        return TextElement(id, pageId, order, LogicalPoint(text.x, text.y), text.width, text.fontSize, text.argb, text.text)
+    }
+
+    fun encodeStroke(stroke: StrokeElement): ByteArray {
+        val style = stroke.style
         val builder = StrokePayload.newBuilder()
             .setBrushId(style.id.value)
             .setArgb(style.argb)
@@ -34,7 +73,7 @@ object PayloadCodec {
             .setBlendMode(style.blendMode.toProto())
             .setPressureSensitivity(style.pressureSensitivity.toProto())
         var previous = LogicalPoint(0, 0)
-        samples.forEach { sample ->
+        stroke.samples.forEach { sample ->
             val sampleBuilder = StrokeSamplePayload.newBuilder()
                 .setDeltaX(sample.point.x - previous.x)
                 .setDeltaY(sample.point.y - previous.y)
@@ -45,11 +84,16 @@ object PayloadCodec {
             builder.addSamples(sampleBuilder)
             previous = sample.point
         }
+        stroke.erasures.forEach { path ->
+            val erase = ErasePathPayload.newBuilder().setDiameter(path.diameter)
+            path.points.forEach { erase.addCoordinates(it.x).addCoordinates(it.y) }
+            builder.addErasures(erase)
+        }
         return builder.build().toByteArray()
     }
 
     @Throws(InvalidProtocolBufferException::class)
-    fun decodeStroke(bytes: ByteArray): Pair<BrushStyle, List<StrokeSample>> {
+    fun decodeStroke(bytes: ByteArray, id: ElementId, pageId: PageId, order: Long): StrokeElement {
         val payload = StrokePayload.parseFrom(bytes)
         val style = BrushStyle(
             id = BrushId(payload.brushId.ifBlank { BrushId.MONOLINE.value }),
@@ -71,7 +115,13 @@ object PayloadCodec {
             )
         }
         require(samples.isNotEmpty())
-        return style to samples
+        val erasures = payload.erasuresList.map { path ->
+            require(path.coordinatesCount % 2 == 0)
+            ErasePath(path.diameter, List(path.coordinatesCount / 2) { i ->
+                LogicalPoint(path.getCoordinates(2 * i), path.getCoordinates(2 * i + 1))
+            })
+        }
+        return StrokeElement(id, pageId, order, style, samples, erasures)
     }
 
     fun encodeBackground(background: PageBackground): ByteArray = background.toProto().toByteArray()

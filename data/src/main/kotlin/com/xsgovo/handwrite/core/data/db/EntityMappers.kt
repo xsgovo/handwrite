@@ -7,6 +7,8 @@ import com.xsgovo.handwrite.core.model.DisplayName
 import com.xsgovo.handwrite.core.model.Document
 import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.ElementId
+import com.xsgovo.handwrite.core.model.ImageElement
+import com.xsgovo.handwrite.core.model.TextElement
 import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.NameResult
 import com.xsgovo.handwrite.core.model.Page
@@ -44,13 +46,24 @@ internal fun PageEntity.toDomain(): Page = Page(
 )
 
 internal fun PageElement.toEntity(): PageElementEntity = when (this) {
+    is TextElement -> PageElementEntity(
+        id.value, pageId.value, orderKey, PageElementTypes.TEXT, PayloadCodec.TEXT_PAYLOAD_VERSION, PayloadCodec.encodeText(this),
+    )
+    is ImageElement -> PageElementEntity(
+        id = id.value,
+        pageId = pageId.value,
+        orderKey = orderKey,
+        type = PageElementTypes.IMAGE,
+        payloadVersion = PayloadCodec.IMAGE_PAYLOAD_VERSION,
+        payload = PayloadCodec.encodeImage(this),
+    )
     is StrokeElement -> PageElementEntity(
         id = id.value,
         pageId = pageId.value,
         orderKey = orderKey,
         type = PageElementTypes.STROKE,
         payloadVersion = PayloadCodec.STROKE_PAYLOAD_VERSION,
-        payload = PayloadCodec.encodeStroke(style, samples),
+        payload = PayloadCodec.encodeStroke(this),
     )
     else -> error("Unsupported page element: ${this::class.qualifiedName}")
 }
@@ -71,23 +84,28 @@ private fun persistedBackground(payload: ByteArray): PageBackground = try {
     PageBackground.Solid()
 }
 
-private fun PageElementEntity.toDomain(): PageElement? {
-    if (type != PageElementTypes.STROKE) {
-        Log.w(LOG_TAG, "Skipping element with unsupported type: $type")
-        return null
-    }
-    if (payloadVersion != PayloadCodec.STROKE_PAYLOAD_VERSION) {
-        Log.w(LOG_TAG, "Skipping stroke with unsupported payload version: $payloadVersion")
-        return null
-    }
+internal fun PageElementEntity.toDomain(): PageElement? {
     return try {
-        val (style, samples) = PayloadCodec.decodeStroke(payload)
-        StrokeElement(ElementId(id), PageId(pageId), orderKey, style, samples)
+        when {
+            type == PageElementTypes.IMAGE && payloadVersion == PayloadCodec.IMAGE_PAYLOAD_VERSION -> {
+                PayloadCodec.decodeImage(payload, ElementId(id), PageId(pageId), orderKey)
+            }
+            type == PageElementTypes.TEXT && payloadVersion == PayloadCodec.TEXT_PAYLOAD_VERSION -> {
+                PayloadCodec.decodeText(payload, ElementId(id), PageId(pageId), orderKey)
+            }
+            type == PageElementTypes.STROKE && payloadVersion == PayloadCodec.STROKE_PAYLOAD_VERSION -> {
+                PayloadCodec.decodeStroke(payload, ElementId(id), PageId(pageId), orderKey)
+            }
+            else -> {
+                Log.w(LOG_TAG, "Skipping unsupported element: $type v$payloadVersion")
+                null
+            }
+        }
     } catch (exception: InvalidProtocolBufferException) {
-        Log.w(LOG_TAG, "Skipping stroke with unreadable payload", exception)
+        Log.w(LOG_TAG, "Skipping element with unreadable payload", exception)
         null
     } catch (exception: IllegalArgumentException) {
-        Log.w(LOG_TAG, "Skipping stroke with out-of-range payload values", exception)
+        Log.w(LOG_TAG, "Skipping element with out-of-range payload values", exception)
         null
     }
 }

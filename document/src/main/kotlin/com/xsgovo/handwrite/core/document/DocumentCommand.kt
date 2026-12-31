@@ -50,6 +50,7 @@ sealed interface DocumentCommand {
 }
 
 private fun PageElement.estimatedBytes(): Int = when (this) {
-    is com.xsgovo.handwrite.core.model.StrokeElement -> 96 + samples.size * 20
+    is com.xsgovo.handwrite.core.model.StrokeElement -> 96 + samples.size * 20 + erasures.sumOf { 32 + it.points.size * 8 }
+    is com.xsgovo.handwrite.core.model.TextElement -> 96 + text.length * 2
     else -> 256
 }

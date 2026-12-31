@@ -29,6 +29,43 @@ data class Page(
     val bookmarked: Boolean = false,
 )
 
+data class ImageElement(
+    override val id: ElementId,
+    override val pageId: PageId,
+    override val orderKey: Long,
+    val resourceId: ResourceId,
+    val bounds: LogicalRect,
+    val rotation: Float = 0f,
+    val crop: LogicalRect = FULL_IMAGE,
+) : PageElement {
+    init {
+        require(bounds.left < bounds.right && bounds.top < bounds.bottom)
+        require(rotation.isFinite())
+        require(crop.left >= 0 && crop.top >= 0 && crop.right <= CROP_UNIT && crop.bottom <= CROP_UNIT)
+        require(crop.left < crop.right && crop.top < crop.bottom)
+    }
+
+    companion object {
+        const val CROP_UNIT = 100_000
+        val FULL_IMAGE = LogicalRect(0, 0, CROP_UNIT, CROP_UNIT)
+    }
+}
+
+data class TextElement(
+    override val id: ElementId,
+    override val pageId: PageId,
+    override val orderKey: Long,
+    val origin: LogicalPoint,
+    val width: Int,
+    val fontSize: Int,
+    val argb: Int,
+    val text: String,
+) : PageElement {
+    init {
+        require(width > 0 && fontSize > 0 && text.isNotBlank())
+    }
+}
+
 data class PageContent(
     val page: Page,
     val elements: List<PageElement>,

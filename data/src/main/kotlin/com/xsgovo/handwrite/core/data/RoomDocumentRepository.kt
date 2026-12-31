@@ -15,6 +15,7 @@ import com.xsgovo.handwrite.core.document.DocumentCommand
 import com.xsgovo.handwrite.core.document.DocumentRepository
 import com.xsgovo.handwrite.core.document.EpochClock
 import com.xsgovo.handwrite.core.model.DisplayName
+import com.xsgovo.handwrite.core.model.ImageElement
 import com.xsgovo.handwrite.core.model.Document
 import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.DocumentSnapshot
@@ -96,6 +97,7 @@ class RoomDocumentRepository(
     override suspend fun deleteDocument(documentId: DocumentId): DomainResult<Unit> = guardedWrite {
         database.withTransaction {
             val backgrounds = dao.findBackgroundsForDocument(documentId.value).map(PayloadCodec::decodeBackground)
+            releaseImages(documentId, null)
             if (dao.deleteDocument(documentId.value) == 0) throw MissingDocumentException()
             backgrounds.forEach { it.resourceIdOrNull()?.let { id -> requireResourceReference(id.value, -1) } }
         }
@@ -139,6 +141,7 @@ class RoomDocumentRepository(
             val page = dao.findPages(documentId.value).firstOrNull { it.id == pageId.value }
                 ?: throw MissingPageException()
             val background = PayloadCodec.decodeBackground(page.backgroundPayload)
+            releaseImages(documentId, pageId)
             if (dao.deletePage(pageId.value) == 0) throw MissingPageException()
             background.resourceIdOrNull()?.let { requireResourceReference(it.value, -1) }
             // 最后活跃页被删除时回退到相邻页，优先前一个页面，否则取剩余第一页。
@@ -192,6 +195,13 @@ class RoomDocumentRepository(
         }
     }
 
+    private suspend fun releaseImages(documentId: DocumentId, pageId: PageId?) {
+        dao.findImages(documentId.value, pageId?.value).forEach { row ->
+            val image = row.toDomain() as? ImageElement ?: return@forEach
+            requireResourceReference(image.resourceId.value, -1)
+        }
+    }
+
     override suspend fun applyWithPages(
         documentId: DocumentId,
         throughIndex: Int,
@@ -223,8 +233,14 @@ class RoomDocumentRepository(
         when (command) {
             is DocumentCommand.ReplaceElements -> {
                 command.removed.groupBy { it.pageId }.forEach { (pageId, elements) ->
-                    dao.deleteElements(pageId.value, elements.map { it.id.value })
+                    elements.chunked(900).forEach { batch ->
+                        if (dao.deleteElements(pageId.value, batch.map { it.id.value }) != batch.size) {
+                            throw MissingPageException()
+                        }
+                    }
                 }
+                command.removed.filterIsInstance<ImageElement>().forEach { requireResourceReference(it.resourceId.value, -1) }
+                command.added.filterIsInstance<ImageElement>().forEach { requireResourceReference(it.resourceId.value, 1) }
                 if (command.added.isNotEmpty()) dao.insertElements(command.added.map { it.toEntity() })
             }
             is DocumentCommand.UpdateBackground -> {

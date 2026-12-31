@@ -17,8 +17,7 @@ fun interface ResourceInput {
 }
 
 /**
- * 背景资源（图片/PDF）的导入与查找契约。实现为内容寻址：同字节内容即同资源（按哈希去重）；
- * 导入后的引用计数由文档写入方（页面背景的增删）负责增减。
+ * 图片和 PDF 的导入与查找契约。同字节内容按哈希去重，文档写入方维护背景和图片元素的引用计数。
  */
 interface BackgroundResourceRepository {
     suspend fun import(

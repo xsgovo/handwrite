@@ -184,7 +184,7 @@ fun Stroke.intersectsPage(size: LogicalSize, top: Int = 0): Boolean {
 fun StrokeElement.hasVisibleInk(size: LogicalSize): Boolean =
     samples.any { size.contains(it.point) } || toInkStroke(this).intersectsPage(size)
 
-private fun toInkStroke(stroke: StrokeElement): Stroke {
+internal fun toInkStroke(stroke: StrokeElement): Stroke {
     val inputs = MutableStrokeInputBatch()
     stroke.samples.forEach { sample ->
         val tilt = sample.tiltVector()

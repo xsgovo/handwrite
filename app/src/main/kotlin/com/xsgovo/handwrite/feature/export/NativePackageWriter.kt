@@ -4,6 +4,8 @@ import com.xsgovo.handwrite.core.document.BackgroundResourceRepository
 import com.xsgovo.handwrite.core.document.StoredResource
 import com.xsgovo.handwrite.core.model.DocumentSnapshot
 import com.xsgovo.handwrite.core.model.DomainResult
+import com.xsgovo.handwrite.core.model.ImageElement
+import com.xsgovo.handwrite.core.model.TextElement
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PageContent
 import com.xsgovo.handwrite.core.model.StrokeElement
@@ -16,6 +18,7 @@ import java.util.zip.ZipOutputStream
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.add
 
 internal class NativePackageWriter(
     private val resources: BackgroundResourceRepository,
@@ -23,9 +26,14 @@ internal class NativePackageWriter(
     suspend fun write(snapshot: DocumentSnapshot, output: OutputStream) {
         val assets = linkedMapOf<Long, StoredResource>()
         snapshot.pages.forEach { content ->
-            val asset = content.page.background as? PageBackground.Asset ?: return@forEach
-            val resource = resources.find(asset.resourceId)
-            if (resource is DomainResult.Success) assets[asset.resourceId.value] = resource.value
+            val background = content.page.background as? PageBackground.Asset
+            val ids = content.elements.filterIsInstance<ImageElement>().map { it.resourceId } +
+                listOfNotNull(background?.resourceId)
+            for (id in ids) {
+                if (id.value in assets) continue
+                val resource = resources.find(id)
+                if (resource is DomainResult.Success) assets[id.value] = resource.value
+            }
         }
         ZipOutputStream(BufferedOutputStream(output)).use { zip ->
             zip.putNextEntry(ZipEntry("manifest.json"))
@@ -62,6 +70,52 @@ private fun manifest(snapshot: DocumentSnapshot, assets: Map<Long, StoredResourc
                 put("height", content.page.size.height)
                 put("orderKey", content.page.orderKey)
                 put("background", backgroundJson(content.page.background, assets))
+                put("images", buildJsonArray {
+                    content.elements.filterIsInstance<ImageElement>().forEach { image ->
+                        add(buildJsonObject {
+                            put("sha256", assets[image.resourceId.value]?.sha256 ?: "")
+                            put("orderKey", image.orderKey)
+                            put("left", image.bounds.left)
+                            put("top", image.bounds.top)
+                            put("right", image.bounds.right)
+                            put("bottom", image.bounds.bottom)
+                            put("rotation", image.rotation)
+                            put("cropUnit", ImageElement.CROP_UNIT)
+                            put("crop", buildJsonArray {
+                                add(image.crop.left)
+                                add(image.crop.top)
+                                add(image.crop.right)
+                                add(image.crop.bottom)
+                            })
+                        })
+                    }
+                })
+                put("texts", buildJsonArray {
+                    content.elements.filterIsInstance<TextElement>().forEach { text ->
+                        add(buildJsonObject {
+                            put("orderKey", text.orderKey)
+                            put("x", text.origin.x)
+                            put("y", text.origin.y)
+                            put("width", text.width)
+                            put("fontSize", text.fontSize)
+                            put("argb", text.argb)
+                            put("text", text.text)
+                        })
+                    }
+                })
+                put("erasures", buildJsonArray {
+                    content.elements.filterIsInstance<StrokeElement>().forEach { stroke ->
+                        stroke.erasures.forEach { path ->
+                            add(buildJsonObject {
+                                put("orderKey", stroke.orderKey)
+                                put("diameter", path.diameter)
+                                put("coordinates", buildJsonArray {
+                                    path.points.forEach { point -> add(point.x); add(point.y) }
+                                })
+                            })
+                        }
+                    }
+                })
             })
         }
     })

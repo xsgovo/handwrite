@@ -6,6 +6,27 @@ option java_package = "com.xsgovo.handwrite.core.data.proto";
 option java_multiple_files = true;
 option optimize_for = LITE_RUNTIME;
 
+message ImageElementPayload {
+  int64 resource_id = 1;
+  LogicalRectPayload bounds = 2;
+  float rotation = 3;
+  LogicalRectPayload crop = 4;
+}
+
+message TextElementPayload {
+  sint32 x = 1;
+  sint32 y = 2;
+  uint32 width = 3;
+  uint32 font_size = 4;
+  fixed32 argb = 5;
+  string text = 6;
+}
+
+message ErasePathPayload {
+  uint32 diameter = 1;
+  repeated sint32 coordinates = 2;
+}
+
 message StrokePayload {
   string brush_id = 1;
   fixed32 argb = 2;
@@ -13,6 +34,7 @@ message StrokePayload {
   BrushBlendMode blend_mode = 4;
   PressureSensitivity pressure_sensitivity = 5;
   repeated StrokeSamplePayload samples = 6;
+  repeated ErasePathPayload erasures = 7;
 }
 
 message StrokeSamplePayload {

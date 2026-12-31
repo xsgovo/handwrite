@@ -96,6 +96,8 @@ data class PageElementEntity(
 
 object PageElementTypes {
     const val STROKE = "STROKE"
+    const val IMAGE = "IMAGE"
+    const val TEXT = "TEXT"
 }
 
 @Entity(
