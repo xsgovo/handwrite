@@ -51,6 +51,7 @@ private fun manifest(snapshot: DocumentSnapshot, assets: Map<Long, StoredResourc
     put("format", "com.xsgovo.handwrite.package")
     put("version", 1)
     put("name", snapshot.document.name.value)
+    put("layout", snapshot.document.layout.name)
     put("createdAtEpochMillis", snapshot.document.createdAtEpochMillis)
     put("modifiedAtEpochMillis", snapshot.document.modifiedAtEpochMillis)
     put("pages", buildJsonArray {

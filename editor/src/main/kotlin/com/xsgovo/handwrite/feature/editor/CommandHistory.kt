@@ -65,10 +65,10 @@ internal class CommandHistory(
     // 页面删除不可撤销，但历史里可能残留指向已删页面的笔迹命令；
     // 不清理的话，后续撤销会撞上缺失页面并反复报错。
     fun dropCommandsForPage(pageId: PageId) {
-        undoBytes -= undo.filter { it.pageId == pageId }.sumOf(DocumentCommand::estimatedBytes)
-        redoBytes -= redo.filter { it.pageId == pageId }.sumOf(DocumentCommand::estimatedBytes)
-        undo.removeAll { it.pageId == pageId }
-        redo.removeAll { it.pageId == pageId }
+        undoBytes -= undo.filter { pageId in it.pageIds }.sumOf(DocumentCommand::estimatedBytes)
+        redoBytes -= redo.filter { pageId in it.pageIds }.sumOf(DocumentCommand::estimatedBytes)
+        undo.removeAll { pageId in it.pageIds }
+        redo.removeAll { pageId in it.pageIds }
     }
 
     fun clear() {

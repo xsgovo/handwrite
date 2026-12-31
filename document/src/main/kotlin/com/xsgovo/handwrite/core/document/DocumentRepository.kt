@@ -6,6 +6,7 @@ import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.DocumentSnapshot
 import com.xsgovo.handwrite.core.model.DomainResult
 import com.xsgovo.handwrite.core.model.PageContent
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.Page
 import com.xsgovo.handwrite.core.model.PageId
@@ -30,7 +31,10 @@ interface DocumentRepository {
         size: LogicalSize,
         background: PageBackground,
         nowEpochMillis: Long,
+        layout: NoteLayout = NoteLayout.HORIZONTAL,
     ): DomainResult<DocumentId>
+
+    suspend fun updateLayout(documentId: DocumentId, layout: NoteLayout): DomainResult<Unit>
 
     suspend fun deleteDocument(documentId: DocumentId): DomainResult<Unit>
 
@@ -54,6 +58,14 @@ interface DocumentRepository {
 
     suspend fun updateLastActivePage(documentId: DocumentId, pageId: PageId): DomainResult<Unit>
 
-    /** 应用命令式修改（元素增删与背景变更），调用方据此维护撤销/重做历史；页面级操作不经此入口。 */
+    /** 在同一事务中补齐到指定索引，以实际页面 ID 构造并执行元素命令，返回值用于撤销。 */
+    suspend fun applyWithPages(
+        documentId: DocumentId,
+        throughIndex: Int,
+        background: PageBackground,
+        buildCommand: (List<Page>) -> DocumentCommand.ReplaceElements,
+    ): DomainResult<DocumentCommand.ReplaceElements>
+
+    /** 应用元素或背景修改，调用方据此维护撤销/重做历史。 */
     suspend fun apply(command: DocumentCommand): DomainResult<Unit>
 }

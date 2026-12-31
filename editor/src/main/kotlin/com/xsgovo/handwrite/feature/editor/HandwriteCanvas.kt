@@ -30,9 +30,12 @@ import com.xsgovo.handwrite.core.designsystem.icons.CuteFlatIconButton
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcon
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcons
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,14 +72,17 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.strokes.Stroke
-import androidx.ink.strokes.StrokeInput
 import com.xsgovo.handwrite.core.designsystem.LocalHandwriteColors
+import com.xsgovo.handwrite.core.document.StoredResource
 import com.xsgovo.handwrite.core.model.BrushId
 import com.xsgovo.handwrite.core.model.ElementId
 import com.xsgovo.handwrite.core.model.InputMode
 import com.xsgovo.handwrite.core.model.LogicalPoint
 import com.xsgovo.handwrite.core.model.LogicalSize
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
+import com.xsgovo.handwrite.core.model.PageContent
+import com.xsgovo.handwrite.core.model.PageId
 import com.xsgovo.handwrite.core.model.PagePattern
 import com.xsgovo.handwrite.core.model.PatternType
 import com.xsgovo.handwrite.core.model.PressureSensitivity
@@ -85,23 +91,36 @@ import com.xsgovo.handwrite.core.model.StrokeElement
 import com.xsgovo.handwrite.core.model.StrokeSample
 import com.xsgovo.handwrite.core.rendering.InkDocumentRenderer
 import com.xsgovo.handwrite.core.rendering.createInkBrush
-import com.xsgovo.handwrite.core.rendering.intersectsPage
+import com.xsgovo.handwrite.core.rendering.rememberBackgroundAssetImage
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sign
-import kotlin.math.sin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
+private data class PendingInk(val stroke: Stroke, val originIndex: Int)
+
+private data class VisiblePaper(
+    val slot: CanvasSlot,
+    val background: PageBackground,
+    val image: ImageBitmap?,
+    val prepared: List<Stroke>,
+)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun HandwriteCanvas(
+internal fun HandwriteCanvas(
     // 展示面：真实页面或待添加虚拟页。
     surface: EditorSurface?,
+    layout: NoteLayout,
+    pages: List<PageContent>,
+    continuationBackground: PageBackground,
+    findBackground: suspend (PageBackground.Asset) -> StoredResource?,
+    onFocusPage: (PageId) -> Unit,
+    onBlankTailChanged: (Boolean) -> Unit,
     // 画布会话状态键：真实切面时递增，物化（null → Page）保持不变。
     // 会话状态（笔画回显、平移、擦除预览等）以此重建，与展示面身份解耦。
     canvasSession: Int,
@@ -123,7 +142,7 @@ fun HandwriteCanvas(
     pressureSensitivity: PressureSensitivity,
     sideButtonAction: SideButtonAction,
     onZoomChanged: (Int) -> Unit,
-    onStrokesFinished: (List<List<StrokeSample>>, onCompleted: () -> Unit) -> Unit,
+    onStrokesFinished: (List<PageInk>, onCompleted: () -> Unit) -> Unit,
     onEraseFinished: (Set<ElementId>, onCompleted: () -> Unit) -> Unit,
     onErasePixelsFinished: (
         removedIds: Set<ElementId>,
@@ -139,9 +158,9 @@ fun HandwriteCanvas(
     pendingAddPageContent: @Composable () -> Unit,
     onSwipeNavigate: (Int) -> Unit,
     onTemporaryEraserChanged: (Boolean) -> Unit,
-    pageIndex: Int? = null,
-    pageCount: Int = 0,
-    onOpenPages: () -> Unit = {},
+    pageIndex: Int?,
+    pageCount: Int,
+    onOpenPages: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -163,25 +182,60 @@ fun HandwriteCanvas(
     val strokeBoundsCache = remember(canvasSession) { mutableMapOf<ElementId, Rect>() }
     // 正在提交、尚未进入持久层状态的笔画回显：以 canvasSession 为生命周期，物化时保留，
     // 避免第一笔在建档期间（elements 尚未填充）从画面上消失。
-    var pendingStrokes by remember(canvasSession) { mutableStateOf<List<Stroke>>(emptyList()) }
+    var pendingStrokes by remember(canvasSession) { mutableStateOf<List<PendingInk>>(emptyList()) }
     var pan by remember(canvasSession) { mutableStateOf(Offset.Zero) }
     var zoomControlsVisible by remember(canvasSession) { mutableStateOf(false) }
     var zoomGestureActive by remember(canvasSession) { mutableStateOf(false) }
     var zoomControlInteraction by remember(canvasSession) { mutableStateOf(0) }
     var pageIndicatorVisible by remember { mutableStateOf(false) }
 
-    val transform = remember(canvasSize, pageSize, zoomPercent, pan) {
-        CanvasPageTransform.create(canvasSize, pageSize, zoomPercent / 100f, pan)
-    }
     val density = LocalDensity.current
+    val infinite = layout == NoteLayout.INFINITE
+    val verticalTurn = layout == NoteLayout.VERTICAL
+    fun Offset.alongTurnAxis() = if (verticalTurn) y else x
+    fun turnOffset(distance: Float) = if (verticalTurn) Offset(0f, distance) else Offset(distance, 0f)
+    fun pageExtent() = if (verticalTurn) canvasSize.height else canvasSize.width
+    val gapPx = with(density) { NEIGHBOR_PAGE_GAP_DP.dp.toPx() }
+    var scroll by remember(canvasSession, layout) { mutableStateOf<Double?>(null) }
+    var userScroll by remember(canvasSession, layout) { mutableStateOf<Double?>(null) }
+    val activeId = (surface as? EditorSurface.Page)?.pageId
+    val viewport = CanvasViewport.create(
+        canvasSize, pageSize, zoomPercent / 100f, pan, layout, pages, pageIndex, activeId, scroll,
+    )
+    val transform = viewport.first.transform
+    val currentViewport by rememberUpdatedState(viewport)
+    val focusCallback by rememberUpdatedState(onFocusPage)
+    // 面板跳转以目标页为起点。滚动和落笔只更新当前页，不重置手势或视口。
+    LaunchedEffect(canvasSession, layout, pageIndex, canvasSize, zoomPercent, pageCount) {
+        if (infinite && canvasSize != IntSize.Zero && (pageIndex != null || surface == null)) {
+            scroll = viewport.position
+        }
+    }
+    val blankTail = infinite && pageCount > 0 && viewport.first.index >= pageCount
+    LaunchedEffect(blankTail) { onBlankTailChanged(blankTail) }
+    LaunchedEffect(userScroll) {
+        if (infinite && userScroll != null && pageCount > 0) {
+            val center = canvasSize.height / 2f
+            val nearest = viewport.slots.filter { it.pageId != null }
+                .minByOrNull { abs(it.transform.pageRect.center.y - center) }
+            val id = when {
+                viewport.position == 0.0 -> pages.first().page.id
+                nearest == null -> pages.last().page.id
+                else -> nearest.pageId
+            }
+            if (id != null && id != activeId) focusCallback(id)
+        }
+    }
     val pageSwipeThresholdPx = with(density) { PAGE_SWIPE_COMMIT_THRESHOLD_DP.dp.toPx() }
     val panModeSlopPx = with(density) { PAN_MODE_SLOP_DP.dp.toPx() }
     val scope = rememberCoroutineScope()
-    // 页面拖拽位移（像素，向右为正）：平移到横向边界后继续拖动，页面整体跟手滑出；
-    // 松手按阈值与方向决定切面，否则弹回。
+    // 沿翻页轴的位移，向右或向下为正。
     var pageDragPx by remember(canvasSession) { mutableFloatStateOf(0f) }
     var lastDragSurface by remember(canvasSession) { mutableStateOf(surface) }
     var pageDragSettleJob by remember(canvasSession) { mutableStateOf<Job?>(null) }
+    DisposableEffect(canvasSession) {
+        onDispose { pageDragSettleJob?.cancel() }
+    }
     if (lastDragSurface != surface) {
         // surface 切换时同步在组合期归零拖拽位移，消除切面首帧的 1 帧闪烁或回跳。
         lastDragSurface = surface
@@ -197,6 +251,11 @@ fun HandwriteCanvas(
     val currentZoom by rememberUpdatedState(zoomPercent)
     val currentZoomLocked by rememberUpdatedState(zoomLocked)
     val currentStrokes by rememberUpdatedState(strokes)
+    val currentActiveId by rememberUpdatedState(activeId)
+    val currentPages by rememberUpdatedState(pages)
+    fun strokesFor(slot: CanvasSlot): List<StrokeElement> =
+        if (slot.pageId == currentActiveId) currentStrokes
+        else currentPages.getOrNull(slot.index)?.elements.orEmpty().filterIsInstance<StrokeElement>()
     val strokesCallback by rememberUpdatedState(onStrokesFinished)
     val zoomCallback by rememberUpdatedState(onZoomChanged)
     val eraseCallback by rememberUpdatedState(onEraseFinished)
@@ -245,9 +304,8 @@ fun HandwriteCanvas(
         zoomControlInteraction++
     }
 
-    fun eraseAt(point: LogicalPoint) {
-        val radius = (900f / (currentZoom / 100f)).coerceAtLeast(180f)
-        val hits = currentStrokes.asSequence()
+    fun eraseAt(point: LogicalPoint, slot: CanvasSlot, radius: Float) {
+        val hits = strokesFor(slot).asSequence()
             .filterNot { it.id in erasedIds || it.id in pendingErasedIds }
             .filter { stroke ->
                 val tipRadius = stroke.style.width / 2f
@@ -256,7 +314,7 @@ fun HandwriteCanvas(
                     val dx = (candidate.point.x - point.x).toFloat()
                     val dy = (candidate.point.y - point.y).toFloat()
                     dx * dx + dy * dy <= reach * reach &&
-                        pageSize.intersectsDisk(candidate.point, tipRadius)
+                        slot.transform.pageSize.intersectsDisk(candidate.point, tipRadius)
                 }
             }
             .map(StrokeElement::id)
@@ -301,12 +359,12 @@ fun HandwriteCanvas(
         return if (pruned.size == path.size) path else pruned
     }
 
-    fun erasePixelsAlongPath(path: List<LogicalPoint>) {
+    fun erasePixelsAlongPath(path: List<LogicalPoint>, slot: CanvasSlot) {
         if (path.isEmpty()) return
         val eraserRadius = eraserSize / 2f
         val cursorX = path.last().x.toFloat()
         val cursorY = path.last().y.toFloat()
-        currentStrokes.asSequence()
+        strokesFor(slot).asSequence()
             .filterNot { it.id in erasedIds || it.id in pendingErasedIds || it.id in pixelErasedIds }
             .forEach { stroke ->
                 val hitRadius = eraserRadius + stroke.style.width / 2f
@@ -323,7 +381,7 @@ fun HandwriteCanvas(
                 val pieces = splitStrokeByErasePath(
                     samples = stroke.samples,
                     erasePath = localPath,
-                    pageSize = pageSize,
+                    pageSize = slot.transform.pageSize,
                     tipRadius = stroke.style.width / 2f,
                     hitRadius = hitRadius,
                 )
@@ -343,37 +401,39 @@ fun HandwriteCanvas(
         if (delta != Offset.Zero) pan = currentTransform.clampPan(pan + delta)
     }
 
-    // 平移与翻页手势共用一条位移路径：横向平移触底后，剩余位移转为页面拖拽位移；
-    // 缩放不大于 100% 时页面横向完全可见，横向拖动直接进入整屏翻页模式。
-    // 待添加虚拟页固定 100% 渲染、无平移空间：横向位移全部直接转为翻页拖拽，
-    // 避免放大的平移余量吞掉拖拽起点。
-    // 拖拽位移存在时，反方向的位移先收回拖拽，再归还给平移。
+    // 放大时先平移到边缘，剩余位移沿翻页轴拖动整页。待添加页没有平移空间。
     fun applyPanDeltaWithPageDrag(delta: Offset) {
-        val panLimitX = if (currentZoom <= 100 || currentSurface is EditorSurface.PendingAdd) {
-            0f
-        } else {
-            currentTransform.panLimit.x
-        }
-        val overscroll = pageDragOverscroll(delta.x, pan.x, panLimitX)
-        if (overscroll != 0f) {
-            pageDragSettleJob?.cancel()
-            applyPanDelta(Offset(delta.x - overscroll, delta.y))
-            // 右滑需要上一面存在；左滑需要下一面存在（最后一页的下一面是待添加虚拟页，
-            // 虚拟页没有下一面，其上的左滑只剩带阻尼的橡皮筋反馈）。
-            val hasTarget = if (overscroll < 0f) nextNeighborState != null else prevNeighborState != null
-            // 没有目标面的一侧只给出带阻尼的橡皮筋反馈，松手弹回。
-            val effective = if (hasTarget) overscroll else overscroll * PAGE_DRAG_DEAD_END_FACTOR
-            val maxDrag = canvasSize.width.toFloat()
-            pageDragPx = (pageDragPx + effective).coerceIn(-maxDrag, maxDrag)
+        if (infinite) {
+            val view = currentViewport
+            if (delta.y != 0f) {
+                scroll = view.scrollBy(scroll ?: view.position, delta.y)
+                userScroll = scroll
+            }
+            applyPanDelta(Offset(delta.x, 0f))
             return
         }
-        applyPanDelta(delta)
+        val pending = currentSurface is EditorSurface.PendingAdd
+        val limit = if (pending) 0f else currentTransform.panLimit.alongTurnAxis()
+        val position = if (pending) 0f else pan.alongTurnAxis()
+        val motion = delta.alongTurnAxis()
+        if (motion != 0f) pageDragSettleJob?.cancel()
+        // 反向拖动时先收回已经露出的相邻页，再恢复页内平移。
+        val retract = if (motion * pageDragPx < 0f) {
+            sign(motion) * minOf(abs(motion), abs(pageDragPx))
+        } else 0f
+        val excess = pageDragOverscroll(motion - retract, position, limit)
+        if (!pending) applyPanDelta(delta - turnOffset(retract + excess))
+        if (retract == 0f && excess == 0f) return
+        val hasTarget = if (excess < 0f) nextNeighborState != null else prevNeighborState != null
+        val drag = if (hasTarget) excess else excess * PAGE_DRAG_DEAD_END_FACTOR
+        val extent = pageExtent().toFloat()
+        pageDragPx = (pageDragPx + retract + drag).coerceIn(-extent, extent)
     }
 
     // eraserSize 必须在 key 中：pointerInput 不重启时协程闭包会一直捕获旧尺寸，
     // 导致橡皮光标显示新大小而实际擦除仍按旧大小计算。
     // canvasSession 也在 key 中：切面重置会话状态后，闭包必须重新捕获新的状态对象。
-    val gestureModifier = Modifier.pointerInput(canvasSession, tool, eraserMode, eraserSize, inputMode, sideButtonAction) {
+    val gestureModifier = Modifier.pointerInput(canvasSession, layout, tool, eraserMode, eraserSize, inputMode, sideButtonAction) {
         awaitEachGesture {
             var previousCentroid: Offset? = null
             var previousSpan = 0f
@@ -384,7 +444,7 @@ fun HandwriteCanvas(
             var sideActionHandled = false
             var navStartPos: Offset? = null
             var navSlopPassed = false
-            val erasePath = mutableListOf<LogicalPoint>()
+            val erasePaths = mutableMapOf<Int, MutableList<LogicalPoint>>()
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val pressed = event.changes.filter { it.pressed }
@@ -463,13 +523,17 @@ fun HandwriteCanvas(
                             pointerType = change.type,
                             rawToolType = motionEvent?.takeIf { it.pointerCount > 0 }?.getToolType(0),
                         )
+                        val slot = currentViewport.slots.firstOrNull { it.transform.pageRect.contains(change.position) }
+                        if (infinite && change.pressed && !change.previousPressed && !navigationPointer) {
+                            slot?.pageId?.let { focusCallback(it) }
+                        }
                         when {
                             sidePressed && sideButtonAction != SideButtonAction.TEMPORARY_ERASER -> {
                                 change.consume()
                             }
                         // 导航指针只在接触期间平移：悬停事件（如鼠标划过）不得带动页面。
                         // 在待添加虚拟页（!inkingEnabledState）上需保留子按钮点击：超过 touchSlop 才消费并拖拽，
-                        // 点击子按钮时让事件正常传递，在卡片上滑动同样能顺畅右滑返回上一页。
+                        // 点击子按钮时让事件正常传递，在卡片上反向滑动同样能返回上一页。
                         navigationPointer && contactActive -> {
                             if (inkingEnabledState) {
                                 val delta = change.positionChange()
@@ -496,22 +560,27 @@ fun HandwriteCanvas(
                         }
                             erasing && contactActive && inkingEnabledState -> {
                                 change.consume()
-                                if (eraserMode == EraserMode.PIXEL) {
-                                    pixelEraseCursor = change.position
-                                    currentTransform.toLogical(change.position)?.let { logical ->
-                                        // 路径按步长采样：线段命中覆盖点间区域，精度无损；
-                                        // 采样同时限定路径长度，长距离擦除不会逐事件全量重算。
-                                        val step = (eraserSize / 4f).coerceAtLeast(ERASER_PATH_MIN_STEP.toFloat())
-                                        val last = erasePath.lastOrNull()
-                                        if (last == null ||
-                                            abs(logical.x - last.x) >= step || abs(logical.y - last.y) >= step
-                                        ) {
-                                            erasePath += logical
-                                            erasePixelsAlongPath(erasePath)
-                                        }
+                                val pixel = eraserMode == EraserMode.PIXEL
+                                if (pixel) pixelEraseCursor = change.position
+                                val radius = if (pixel) eraserSize / 2f else (900f / (currentZoom / 100f)).coerceAtLeast(180f)
+                                // 接缝两侧都可能有同一笔的可见部分，橡皮中心必须保留真实页内偏移。
+                                if (slot != null) for (target in currentViewport.slots) {
+                                    val logical = target.transform.toLogical(change.position)
+                                    if (!target.transform.pageSize.intersectsDisk(logical, radius)) continue
+                                    if (!pixel) {
+                                        eraseAt(logical, target, radius)
+                                        continue
                                     }
-                                } else {
-                                    currentTransform.toLogical(change.position)?.let(::eraseAt)
+                                    val erasePath = erasePaths.getOrPut(target.index) { mutableListOf() }
+                                    // 按步长采样，线段命中覆盖点间区域，避免逐事件全量重算。
+                                    val step = (eraserSize / 4f).coerceAtLeast(ERASER_PATH_MIN_STEP.toFloat())
+                                    val last = erasePath.lastOrNull()
+                                    if (last == null ||
+                                        abs(logical.x - last.x) >= step || abs(logical.y - last.y) >= step
+                                    ) {
+                                        erasePath += logical
+                                        erasePixelsAlongPath(erasePath, target)
+                                    }
                                 }
                             }
                         }
@@ -524,7 +593,7 @@ fun HandwriteCanvas(
             pixelEraseCursor = null
 
             // 手势收尾：达到阈值先把当前展示面连同相邻面预览顺滑推到位再回调切面，否则弹回。
-            // 方向语义：手指右滑回到上一面，手指左滑进入下一面（最后一页的下一面即待添加虚拟页）。
+            // 右滑或下滑返回上一面，左滑或上滑进入下一面。
             // 所有展示面切换后都渲染在 translate 0，因此回调后直接归位拖拽位移。
             val dragAtRelease = pageDragPx
             if (abs(dragAtRelease) > 0.5f) {
@@ -542,8 +611,7 @@ fun HandwriteCanvas(
                     pageDragSettleJob = scope.launch {
                         animate(
                             initialValue = dragAtRelease,
-                            targetValue = sign(dragAtRelease) *
-                                (canvasSize.width + NEIGHBOR_PAGE_GAP_DP.dp.toPx()),
+                            targetValue = sign(dragAtRelease) * (pageExtent() + gapPx),
                             animationSpec = tween(PAGE_SWIPE_SETTLE_MILLIS),
                         ) { value, _ -> pageDragPx = value }
                         val surfaceAtCommit = currentSurface
@@ -619,14 +687,33 @@ fun HandwriteCanvas(
     val inkRenderer = remember { InkDocumentRenderer() }
     val hiddenOriginalIds = erasedIds + pendingErasedIds +
         pixelErasePieces.keys + pixelErasedIds + pendingPixelPieces.keys + pendingPixelErasedIds
-    val displayStrokes = remember(strokes, hiddenOriginalIds, pixelErasePieces, pendingPixelPieces) {
-        strokes.filterNot { it.id in hiddenOriginalIds } +
-            (pixelErasePieces.values + pendingPixelPieces.values).flatten()
-    }
-    val preparedStrokes = remember(displayStrokes) {
-        runCatching { inkRenderer.prepare(displayStrokes) }
-            .onFailure { error -> Log.e(LOG_TAG, "Unable to prepare persisted Ink stroke", error) }
-            .getOrDefault(emptyList())
+    val papers = viewport.slots.map { slot ->
+        key(slot.index) {
+            val content = if (infinite) pages.getOrNull(slot.index) else null
+            val active = !infinite || (slot.pageId == activeId && (activeId != null || slot.index == 0))
+            val paper = when {
+                active -> background
+                content != null -> content.page.background
+                else -> continuationBackground
+            }
+            val image = if (infinite && paper is PageBackground.Asset) {
+                key(paper) {
+                    val resource by produceState<StoredResource?>(null, paper) { value = findBackground(paper) }
+                    rememberBackgroundAssetImage(paper, resource).value
+                }
+            } else if (active) backgroundImage else null
+            val source = if (active) strokes else content?.elements.orEmpty()
+            val renderer = if (infinite) remember { InkDocumentRenderer() } else inkRenderer
+            val prepared = remember(source, hiddenOriginalIds, pixelErasePieces, pendingPixelPieces) {
+                val pieces = (pixelErasePieces.values + pendingPixelPieces.values).flatten()
+                    .filter { it.pageId == slot.pageId }
+                val display = source.filterIsInstance<StrokeElement>().filterNot { it.id in hiddenOriginalIds } + pieces
+                runCatching { renderer.prepare(display) }
+                    .onFailure { error -> Log.e(LOG_TAG, "Unable to prepare persisted Ink stroke", error) }
+                    .getOrDefault(emptyList())
+            }
+            VisiblePaper(slot, paper, image, prepared)
+        }
     }
     // 相邻真实页的静态渲染预置：翻页拖拽时直接绘制；渲染层按笔画 id 缓存，重复 prepare 开销很小。
     val prevPreparedStrokes = remember(prevNeighbor) {
@@ -661,23 +748,24 @@ fun HandwriteCanvas(
     // 透明背景的页面以半透明的主题底色显示：跟随主题色相的同时透出桌面，比实底更通透；
     // 导出仍为真透明，由 PageRenderEngine 负责。
     val transparentPageColor = MaterialTheme.colorScheme.surface.copy(alpha = TRANSPARENT_PAGE_FILL_ALPHA)
-    val maskPath = remember(canvasSize, transform.pageRect) {
+    val maskPath = remember(canvasSize, viewport.slots) {
         Path().apply {
-            val canvasWidth = canvasSize.width.toFloat()
-            val canvasHeight = canvasSize.height.toFloat()
-            val pageLeft = transform.pageRect.left.coerceIn(0f, canvasWidth)
-            val pageTop = transform.pageRect.top.coerceIn(0f, canvasHeight)
-            val pageRight = transform.pageRect.right.coerceIn(0f, canvasWidth)
-            val pageBottom = transform.pageRect.bottom.coerceIn(0f, canvasHeight)
-
-            fun addMaskRect(left: Float, top: Float, right: Float, bottom: Float) {
+            val width = canvasSize.width.toFloat()
+            val height = canvasSize.height.toFloat()
+            fun mask(left: Float, top: Float, right: Float, bottom: Float) {
                 if (right > left && bottom > top) addRect(Rect(left, top, right, bottom))
             }
-
-            addMaskRect(0f, 0f, canvasWidth, pageTop)
-            addMaskRect(0f, pageBottom, canvasWidth, canvasHeight)
-            addMaskRect(0f, pageTop, pageLeft, pageBottom)
-            addMaskRect(pageRight, pageTop, canvasWidth, pageBottom)
+            var cursor = 0f
+            for (slot in viewport.slots) {
+                val rect = slot.transform.pageRect
+                val top = rect.top.coerceIn(0f, height)
+                val bottom = rect.bottom.coerceIn(0f, height)
+                mask(0f, cursor, width, top)
+                mask(0f, top, rect.left, bottom)
+                mask(rect.right, top, width, bottom)
+                cursor = bottom
+            }
+            mask(0f, cursor, width, height)
         }
     }
 
@@ -697,31 +785,29 @@ fun HandwriteCanvas(
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 val drag = pageDragPx
-                val slideStep = canvasSize.width + NEIGHBOR_PAGE_GAP_DP.dp.toPx()
-                // 拖拽中在移动方向的一侧渲染相邻真实页：右滑上一页自左侧跟入，左滑下一页
-                // 自右侧跟入。相邻页按切换后的最终布局渲染（自身页面尺寸、无平移），
-                // 松手落位与切面后画布的首帧逐像素一致。
-                // 待添加虚拟页不渲染纸面：拖拽中桌面底色直接露出，只有按钮层跟入。
+                val slideStep = pageExtent() + gapPx
+                // 相邻页按落位后的单页布局渲染，待添加页由按钮层跟随同一位移。
                 clipRect(0f, 0f, size.width, size.height) {
                     val neighbor = when {
                         drag > 0.5f -> prevNeighborState
                         drag < -0.5f -> nextNeighborState
                         else -> null
                     }
-                    if (neighbor is EditorNeighbor.Page) {
-                        val content = neighbor.content
+                    if (neighbor is EditorNeighbor.Page || neighbor is EditorNeighbor.Blank) {
+                        val content = (neighbor as? EditorNeighbor.Page)?.content
                         val neighborOffset = drag - sign(drag) * slideStep
                         val neighborTransform = CanvasPageTransform.create(
                             canvasSize,
-                            content.page.size,
+                            content?.page?.size ?: pageSize,
                             currentZoom / 100f,
                             Offset.Zero,
                         )
-                        withTransform({ translate(neighborOffset, 0f) }) {
+                        val offset = turnOffset(neighborOffset)
+                        withTransform({ translate(offset.x, offset.y) }) {
                             drawPaperLayer(
                                 renderer = inkRenderer,
                                 rect = neighborTransform.pageRect,
-                                background = content.page.background,
+                                background = content?.page?.background ?: background,
                                 scale = neighborTransform.scale,
                                 transparentFillColor = transparentPageColor,
                                 assetImage = null,
@@ -731,35 +817,39 @@ fun HandwriteCanvas(
                     }
                     // 待添加虚拟页没有纸面图层：桌面底色直接可见，只有按钮层提供操作入口。
                     if (surface !is EditorSurface.PendingAdd) {
-                        withTransform({ translate(drag, 0f) }) {
-                            drawPaperLayer(
-                                renderer = inkRenderer,
-                                rect = transform.pageRect,
-                                background = background,
-                                scale = transform.scale,
-                                transparentFillColor = transparentPageColor,
-                                assetImage = backgroundImage,
-                                preparedStrokes = preparedStrokes,
-                            )
+                        val offset = turnOffset(drag)
+                        withTransform({ translate(offset.x, offset.y) }) {
+                            for (paper in papers) {
+                                drawPaperLayer(
+                                    renderer = inkRenderer,
+                                    rect = paper.slot.transform.pageRect,
+                                    background = paper.background,
+                                    scale = transform.scale,
+                                    transparentFillColor = transparentPageColor,
+                                    assetImage = paper.image,
+                                    preparedStrokes = paper.prepared,
+                                    continuousTop = if (infinite) {
+                                        paper.slot.index.toLong() * pageSize.height
+                                    } else null,
+                                )
+                            }
                         }
                     }
                 }
             }
             Canvas(Modifier.fillMaxSize()) {
-                val page = transform.pageRect
-                clipRect(
-                    left = page.left.coerceAtLeast(0f),
-                    top = page.top.coerceAtLeast(0f),
-                    right = page.right.coerceAtMost(size.width),
-                    bottom = page.bottom.coerceAtMost(size.height),
-                ) {
-                    inkRenderer.drawInProgress(
-                        this,
-                        pendingStrokes,
-                        transform.scale,
-                        page.left,
-                        page.top,
-                    )
+                if (pendingStrokes.isEmpty()) return@Canvas
+                val pending = pendingStrokes.groupBy(PendingInk::originIndex, PendingInk::stroke)
+                for (slot in viewport.slots) {
+                    val rect = slot.transform.pageRect
+                    clipRect(rect.left, rect.top, rect.right, rect.bottom) {
+                        pending.forEach { (index, strokes) ->
+                            val top = transform.pageRect.top + (index - viewport.first.index) * viewport.stepPx
+                            inkRenderer.drawInProgress(
+                                this, strokes, transform.scale, rect.left, top,
+                            )
+                        }
+                    }
                 }
             }
             InProgressStrokes(
@@ -768,16 +858,15 @@ fun HandwriteCanvas(
                 pointerEventToWorldTransform = pointerEventToLogicalTransform,
                 maskPath = maskPath,
                 onStrokesFinished = { completed ->
-                    pendingStrokes = pendingStrokes + completed
-                    val visibleStrokes = completed.filter { it.intersectsPage(pageSize) }
-                        .map { it.toSamples() }.filter { it.isNotEmpty() }
+                    pendingStrokes = pendingStrokes + completed.map { PendingInk(it, viewport.first.index) }
+                    val pageInk = completed.flatMap(viewport::pageInk)
                     val removeCompletedFromPending = {
                         pendingStrokes = pendingStrokes.filterNot { pending ->
-                            completed.any { it === pending }
+                            completed.any { it === pending.stroke }
                         }
                     }
-                    if (visibleStrokes.isNotEmpty()) {
-                        strokesCallback(visibleStrokes, removeCompletedFromPending)
+                    if (pageInk.isNotEmpty()) {
+                        strokesCallback(pageInk, removeCompletedFromPending)
                     } else {
                         removeCompletedFromPending()
                     }
@@ -798,7 +887,7 @@ fun HandwriteCanvas(
             }
         }
         // 待添加虚拟页按钮层：放在手势容器内部，保证父容器 PointerEventPass.Initial 能拦截
-        // 从卡片区域发起的右滑手势，同时点击不越过 touchSlop 时子按钮仍可正常触发。
+        // 从卡片区域发起的返回手势，同时点击不越过 touchSlop 时子按钮仍可正常触发。
         if (pendingAddButtonsVisible) {
             Box(Modifier.fillMaxSize()) {
                 Box(
@@ -809,9 +898,10 @@ fun HandwriteCanvas(
                             val shift = if (currentSurface is EditorSurface.PendingAdd) {
                                 drag
                             } else {
-                                drag + canvasSize.width + NEIGHBOR_PAGE_GAP_DP.dp.toPx()
+                                drag + pageExtent() + gapPx
                             }
-                            IntOffset(shift.roundToInt(), 0)
+                            val offset = turnOffset(shift)
+                            IntOffset(offset.x.roundToInt(), offset.y.roundToInt())
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -838,7 +928,7 @@ fun HandwriteCanvas(
         )
 
         PageIndicatorPill(
-            visible = pageIndicatorVisible && (pageCount > 0 || surface is EditorSurface.PendingAdd),
+            visible = !blankTail && pageIndicatorVisible && (pageCount > 0 || surface is EditorSurface.PendingAdd),
             isPendingAdd = surface is EditorSurface.PendingAdd,
             pageIndex = pageIndex,
             pageCount = pageCount,
@@ -868,21 +958,21 @@ internal const val DEFAULT_ERASER_SIZE = 600
 // 擦除路径的最小采样步长（逻辑单位）：路径按不小于该值的间距记录，限制路径规模。
 internal const val ERASER_PATH_MIN_STEP = 32
 
-// 向左右滑翻页：达到阈值松手翻页（最后一页右滑进入待添加页），拖拽方向以像素计（向右为正）。
+// 纵横翻页使用相同的松手阈值和落位时间。
 internal const val PAGE_SWIPE_COMMIT_THRESHOLD_DP = 96
 internal const val PAGE_SWIPE_SETTLE_MILLIS = 160
 
-// 没有目标页（首页继续左滑）时的橡皮筋阻尼系数。
+// 没有目标页时的橡皮筋阻尼系数。
 internal const val PAGE_DRAG_DEAD_END_FACTOR = 0.25f
 
 // 翻页手势回调方向常量：待添加虚拟页作为普通翻页目标参与 NEXT。
 internal const val SWIPE_NAVIGATE_PREV = -1
 internal const val SWIPE_NAVIGATE_NEXT = 1
 
-// 横向平移触底后继续拖动的位移量（像素，向右为正），即页面拖拽位移的增量。
-internal fun pageDragOverscroll(deltaX: Float, panX: Float, panLimitX: Float): Float = when {
-    deltaX > 0f -> maxOf(deltaX - (panLimitX - panX).coerceAtLeast(0f), 0f)
-    deltaX < 0f -> minOf(deltaX + (panLimitX + panX).coerceAtLeast(0f), 0f)
+// 沿翻页轴平移到边界后多出的位移。
+internal fun pageDragOverscroll(delta: Float, pan: Float, panLimit: Float): Float = when {
+    delta > 0f -> maxOf(delta - (panLimit - pan).coerceAtLeast(0f), 0f)
+    delta < 0f -> minOf(delta + (panLimit + pan).coerceAtLeast(0f), 0f)
     else -> 0f
 }
 
@@ -898,17 +988,27 @@ private fun DrawScope.drawPaperLayer(
     transparentFillColor: Color,
     assetImage: ImageBitmap?,
     preparedStrokes: List<Stroke>,
+    continuousTop: Long? = null,
 ) {
-    drawRect(background.baseColor(transparentFillColor), topLeft = rect.topLeft, size = rect.size)
+    val fill = background.baseColor(transparentFillColor)
+    if (continuousTop == null) {
+        drawRect(fill, topLeft = rect.topLeft, size = rect.size)
+    } else {
+        // 让相邻纸面共享整数像素边界，避免抗锯齿透出桌面底色。
+        val top = rect.top.roundToInt()
+        drawRect(fill, Offset(rect.left, top.toFloat()), Size(rect.width, (rect.bottom.roundToInt() - top).toFloat()))
+    }
     // 页底 3px 阴影：整页阴影会透过半透明填充使页面发灰，只保留底边一条。
-    drawRect(
-        Color(0x26000000),
-        topLeft = Offset(rect.left, rect.bottom),
-        size = Size(rect.width, 3f),
-    )
+    if (continuousTop == null) {
+        drawRect(
+            Color(0x26000000),
+            topLeft = Offset(rect.left, rect.bottom),
+            size = Size(rect.width, 3f),
+        )
+    }
     clipRect(rect.left, rect.top, rect.right, rect.bottom) {
         when (background) {
-            is PageBackground.Pattern -> drawPattern(background, rect, scale)
+            is PageBackground.Pattern -> drawPattern(background, rect, scale, continuousTop)
             is PageBackground.Asset -> assetImage?.let { image ->
                 val assetScale = background.transform.scalePermille / 1_000f
                 val translation = Offset(
@@ -1187,32 +1287,6 @@ internal fun isTemporaryEraserEvent(
     ) != 0
 }
 
-private fun Stroke.toSamples(): List<StrokeSample> = buildList(inputs.size) {
-    val input = StrokeInput()
-    repeat(inputs.size) { index ->
-        inputs.populate(index, input)
-        val point = LogicalPoint(input.x.roundToInt(), input.y.roundToInt())
-        val elapsed = input.elapsedTimeMillis.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
-        // 只去掉坐标取整后重复的同一时刻报点。停笔时不同时间的压力仍参与笔形计算。
-        val previous = lastOrNull()
-        if (previous?.elapsedMillis == elapsed && previous.point == point) return@repeat
-        val tilt = input.toTiltVector()
-        add(
-            StrokeSample(
-                point = point,
-                pressure = if (input.hasPressure) {
-                    (input.pressure * StrokeSample.MAX_PRESSURE).roundToInt().coerceIn(0, StrokeSample.MAX_PRESSURE)
-                } else {
-                    StrokeSample.MAX_PRESSURE
-                },
-                elapsedMillis = elapsed,
-                tiltX = tilt?.first,
-                tiltY = tilt?.second,
-            ),
-        )
-    }
-}
-
 internal data class CanvasPageTransform(
     val pageSize: LogicalSize,
     val scale: Float,
@@ -1224,14 +1298,9 @@ internal data class CanvasPageTransform(
         pan.y.coerceIn(-panLimit.y, panLimit.y),
     )
 
-    fun toLogical(point: Offset): LogicalPoint? {
-        if (!pageRect.contains(point)) return null
-        return toLogicalClamped(point)
-    }
-
-    fun toLogicalClamped(point: Offset): LogicalPoint = LogicalPoint(
-        ((point.x - pageRect.left) / scale).roundToInt().coerceIn(0, pageSize.width),
-        ((point.y - pageRect.top) / scale).roundToInt().coerceIn(0, pageSize.height),
+    fun toLogical(point: Offset): LogicalPoint = LogicalPoint(
+        ((point.x - pageRect.left) / scale).roundToInt(),
+        ((point.y - pageRect.top) / scale).roundToInt(),
     )
 
     fun pointerEventToLogicalTransform(): Matrix = Matrix().apply {
@@ -1281,10 +1350,11 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPattern(
     pattern: PageBackground.Pattern,
     page: Rect,
     scale: Float,
+    continuousTop: Long? = null,
 ) {
     val color = Color(0x2E5C6470)
     val step = PagePattern.LOGICAL_SPACING * scale
-    var y = page.top + step
+    var y = page.top + PagePattern.firstLineOffset(continuousTop ?: 0L) * scale
     while (y < page.bottom) {
         drawLine(color, Offset(page.left, y), Offset(page.right, y), strokeWidth = 1f)
         y += step
@@ -1296,14 +1366,4 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPattern(
             x += step
         }
     }
-}
-
-private fun StrokeInput.toTiltVector(): Pair<Int, Int>? {
-    if (!hasTilt || !hasOrientation) return null
-    val magnitude = sin(tiltRadians)
-    return (
-        magnitude * cos(orientationRadians) * StrokeSample.MAX_TILT
-    ).roundToInt().coerceIn(StrokeSample.MIN_TILT, StrokeSample.MAX_TILT) to (
-        magnitude * sin(orientationRadians) * StrokeSample.MAX_TILT
-    ).roundToInt().coerceIn(StrokeSample.MIN_TILT, StrokeSample.MAX_TILT)
 }

@@ -21,7 +21,8 @@
 
 - `:app` 编排导航和系统交互。历史草稿、设置、导出保留各自的界面和状态，按包隔离。通过回调协作，不在页面间共享可变状态。仅为 Hilt 聚合依赖 `:data`，源码通过仓库契约访问数据，不引用存储实现。
 - `:editor` 通过 EditorRoute 接收文档 ID 和导航、分享回调，用 EditorShareRequest 传递当前页。编辑器不依赖应用导航、WorkManager 或数据库实现。画布、页面操作、取色器和工具状态保留在编辑器内。页面顺序通过“所有页”的长按菜单调整，画布滑动仅切换显示页。
-- 笔迹和背景修改经 DocumentRepository.apply(DocumentCommand) 提交，页面操作使用仓库对应方法。CommandHistory 和 HistoryLimits 属于编辑器会话，历史只在进程内有效。命令读取、提交与历史确认需串行执行，提交成功后才推进栈，增量维护历史字节计数。删除页面不可撤销，删除后移除指向该页的历史。
+- 笔记风格按文档保存，旧文档默认横向翻页。横向翻页和垂直翻页共用单页视口、拖拽阈值、回弹动画和待添加页，只切换翻页轴。空白首页无需落库即可进入待添加页，确认加页后保留首页。无限滚动按同一文档的纸张尺寸排列可见页并隐藏页缝，末尾空白仅在写入时补齐为普通页面。滚动更新当前页时保持视口，页面面板跳转时重新定位。分享、页面操作及导出沿用原有分页边界。
+- 笔迹和背景修改经 DocumentRepository.apply 提交，页面操作使用仓库对应方法。按完整笔形与纸面的相交结果确定笔迹归属，同一手势的元素变更合为一个命令，需要补页时通过 applyWithPages 在同一事务内创建页面并写入笔迹。CommandHistory 和 HistoryLimits 属于编辑器会话，历史只在进程内有效。命令读取、提交与历史确认需串行执行，提交成功后才推进栈，增量维护历史字节计数。删除页面不可撤销，删除后移除指向该页的历史。
 - `:designsystem` 不依赖领域模型。ThemeMode 到 HandwriteThemeMode 的映射由 `:app` 完成，使用 LocalHandwriteColors 的控件放在 HandwriteTheme 内。
 
 ## 本地数据
@@ -34,7 +35,7 @@
 - 纸边裁剪作用于绘制结果。每个与笔形相交的页面保留同一笔的完整采样，按页转换坐标，允许带符号的页外坐标。页外采样用于重建边缘处的曲线和压力，原生包沿用有符号增量编码。画布、缩略图和导出均在纸张矩形内绘制。
 - 屏幕和缩略图使用 InkDocumentRenderer，按笔迹 ID 缓存 Ink Stroke。canvas.concat 定位笔迹，传给 Ink 渲染器的同一矩阵用于抗锯齿和纹理质量计算。光栅导出使用软件绘制，两条路径共用 PressureRendering 的压力映射。
 - PageRenderEngine 只通过背景资源契约查找文件。背景位图 LRU 容量为 2，按路径、资源类型、PDF 页码和目标尺寸缓存。PDF 按目标尺寸光栅化，图片只降采样。分享与导出在 finally 中释放渲染缓存。
-- `:app` 中 PageImageSharer 和导出任务共用图片编码。DocumentExportWorker 通过 WorkManager 执行单页图片、长图、混合 PDF 和原生包导出，通过 Hilt EntryPoint 获取依赖。长图仍需一张合成位图，限制总像素和最大高度。原生包目前只支持导出。
+- `:app` 中 PageImageSharer 和导出任务共用图片编码。DocumentExportWorker 通过 WorkManager 执行单页图片、长图、混合 PDF 和原生包导出，通过 Hilt EntryPoint 获取依赖。无限滚动笔记导出长图时不插入页间距，接续横线和方格。长图仍需一张合成位图，限制总像素和最大高度。原生包目前只支持导出。
 
 ## 构建
 

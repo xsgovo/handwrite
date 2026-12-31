@@ -1,11 +1,18 @@
 package com.xsgovo.handwrite.core.model
 
+enum class NoteLayout {
+    HORIZONTAL,
+    VERTICAL,
+    INFINITE,
+}
+
 data class Document(
     val id: DocumentId,
     val name: DisplayName,
     val createdAtEpochMillis: Long,
     val modifiedAtEpochMillis: Long,
     val lastActivePageId: PageId,
+    val layout: NoteLayout = NoteLayout.HORIZONTAL,
 ) {
     init {
         require(createdAtEpochMillis >= 0)

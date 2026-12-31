@@ -44,10 +44,11 @@ class PageRenderEngine(
         width: Int,
         height: Int,
         forceOpaque: Boolean = false,
+        logicalTop: Long = 0L,
     ): Bitmap {
         require(width > 0 && height > 0)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        drawPage(Canvas(bitmap), content, width, height, forceOpaque)
+        drawPage(Canvas(bitmap), content, width, height, forceOpaque, logicalTop)
         return bitmap
     }
 
@@ -57,6 +58,7 @@ class PageRenderEngine(
         width: Int,
         height: Int,
         forceOpaque: Boolean = false,
+        logicalTop: Long = 0L,
     ) {
         val page = content.page
         val background = page.background
@@ -65,7 +67,7 @@ class PageRenderEngine(
         }
 
         if (background is PageBackground.Pattern) {
-            drawPattern(canvas, width, height, page.size.width, page.size.height, background.type)
+            drawPattern(canvas, width, height, page.size.width, page.size.height, background.type, logicalTop)
         }
         if (background is PageBackground.Asset) {
             val resource = resources.find(background.resourceId)
@@ -135,6 +137,7 @@ private fun drawPattern(
     logicalWidth: Int,
     logicalHeight: Int,
     type: PatternType,
+    logicalTop: Long,
 ) {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x2F60746B
@@ -142,7 +145,7 @@ private fun drawPattern(
     }
     val horizontalStep = PagePattern.LOGICAL_SPACING * width.toFloat() / logicalWidth
     val verticalStep = PagePattern.LOGICAL_SPACING * height.toFloat() / logicalHeight
-    var y = verticalStep
+    var y = PagePattern.firstLineOffset(logicalTop) * height.toFloat() / logicalHeight
     while (y < height) {
         canvas.drawLine(0f, y, width.toFloat(), y, paint)
         y += verticalStep

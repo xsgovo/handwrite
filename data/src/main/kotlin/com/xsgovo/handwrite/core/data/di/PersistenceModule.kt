@@ -12,6 +12,7 @@ import com.xsgovo.handwrite.core.data.RoomDocumentRepository
 import com.xsgovo.handwrite.core.data.db.HandwriteDao
 import com.xsgovo.handwrite.core.data.db.HandwriteDatabase
 import com.xsgovo.handwrite.core.data.db.MIGRATION_3_4
+import com.xsgovo.handwrite.core.data.db.MIGRATION_4_5
 import com.xsgovo.handwrite.core.data.settings.AppSettingsPayload
 import com.xsgovo.handwrite.core.data.settings.AppSettingsSerializer
 import com.xsgovo.handwrite.core.document.BackgroundResourceRepository
@@ -39,7 +40,7 @@ object PersistenceModule {
         HandwriteDatabase::class.java,
         "handwrite.db",
     )
-        .addMigrations(MIGRATION_3_4)
+        .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
 

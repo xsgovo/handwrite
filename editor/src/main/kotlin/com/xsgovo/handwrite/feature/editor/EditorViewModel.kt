@@ -23,6 +23,7 @@ import com.xsgovo.handwrite.core.model.ElementId
 import com.xsgovo.handwrite.core.model.InputMode
 import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.NameResult
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.Page
 import com.xsgovo.handwrite.core.model.PageContent
@@ -70,6 +71,8 @@ sealed interface EditorSurface {
 // 待添加虚拟页以哨兵表示，其内容由界面槽位图层提供。
 sealed interface EditorNeighbor {
     data class Page(val content: PageContent) : EditorNeighbor
+    // 未落库首页仅供从待添加页滑回时预览。
+    data object Blank : EditorNeighbor
     data object PendingAdd : EditorNeighbor
 }
 
@@ -89,6 +92,7 @@ data class EditorUiState(
     // 画布会话状态键：真实切面（翻页、进出待添加页）时递增，临时会话物化（null → Page）
     // 不递增。画布据此重建会话状态，物化首笔不会误判为切面而清掉正在提交的笔画回显。
     val canvasSession: Int = 0,
+    val layout: NoteLayout = NoteLayout.HORIZONTAL,
     val pages: List<PageContent> = emptyList(),
     val pendingAddBackground: PageBackground = PageBackground.Solid(),
     // 未物化临时会话的占位名：物化后即被文档名覆盖，属会话状态而非界面文案，不本地化。
@@ -122,6 +126,9 @@ data class EditorUiState(
     val activeWidth: Int get() = 16 + widthStep * 8
     val pageId: PageId? get() = (surface as? EditorSurface.Page)?.pageId
     val onPendingAddPage: Boolean get() = surface is EditorSurface.PendingAdd
+    val continuationBackground: PageBackground
+        get() = (pages.lastOrNull()?.page?.background ?: background).takeUnless { it is PageBackground.Asset }
+            ?: PageBackground.Solid()
     val pageCount: Int get() = pages.size
     val pageIndex: Int? get() = pageId?.let { id -> pages.indexOfFirst { it.page.id == id }.takeIf { it >= 0 } }
 }
@@ -190,6 +197,30 @@ class EditorViewModel @Inject constructor(
         updateHistoryState()
         observeDocument(DocumentId(documentId))
     }
+
+    fun setLayout(layout: NoteLayout) {
+        viewModelScope.launch {
+            writeMutex.withLock {
+                val current = mutableState.value
+                if (layout == current.layout) return@withLock
+                current.documentId?.let { id ->
+                    val result = documents.updateLayout(id, layout)
+                    if (result is DomainResult.Failure) {
+                        showWriteFailure(result.error)
+                        return@withLock
+                    }
+                }
+                if (current.onPendingAddPage) exitPendingAddPage()
+                mutableState.update { it.copy(layout = layout, canvasSession = it.canvasSession + 1) }
+            }
+        }
+    }
+
+    suspend fun findBackground(asset: PageBackground.Asset): StoredResource? =
+        when (val result = backgroundResources.find(asset.resourceId)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> null
+        }
 
     fun setTool(tool: EditorTool) {
         mutableState.update { it.copy(tool = tool) }
@@ -274,83 +305,61 @@ class EditorViewModel @Inject constructor(
         updateSettings { it.copy(activeWidthSlot = index) }
     }
 
-    fun commitStroke(samples: List<StrokeSample>, onCompleted: () -> Unit = {}) {
-        commitStrokes(listOf(samples), onCompleted)
-    }
-
-    fun commitStrokes(strokeSamples: List<List<StrokeSample>>, onCompleted: () -> Unit = {}) {
-        val nonEmptyStrokes = strokeSamples.filter { it.isNotEmpty() }
-        if (nonEmptyStrokes.isEmpty()) {
-            onCompleted()
-            return
-        }
-        // 目标页与工具样式在手势发生的页面锁定：等待写入锁期间切换页面，
-        // 笔迹也不会落进别的页面，样式与用户落笔时所见一致。
+    internal fun commitStrokes(ink: List<PageInk>, onCompleted: () -> Unit) {
         val snapshot = mutableState.value
-        val requestedPageId = snapshot.pageId
         viewModelScope.launch {
             writeMutex.withLock {
-                val target = requestedPageId
-                    ?.let { pageId -> snapshot.documentId?.let { documentId -> documentId to pageId } }
-                    ?: ensureDocument()
-                if (target == null) {
-                    onCompleted()
-                    return@withLock
-                }
-                val firstOrderKey = (snapshot.elements.maxOfOrNull(PageElement::orderKey) ?: 0L) + ORDER_STEP
-                val strokes = nonEmptyStrokes.mapIndexed { index, samples ->
-                    StrokeElement(
-                        id = ElementId(nextElementId.incrementAndGet()),
-                        pageId = target.second,
-                        orderKey = firstOrderKey + index * ORDER_STEP,
-                        style = BrushStyle(
-                            id = snapshot.activeBrushId,
-                            argb = snapshot.activeColor,
-                            width = snapshot.activeWidth,
-                            pressureSensitivity = snapshot.pressureSensitivity,
-                        ),
-                        samples = samples,
+                try {
+                    val target = snapshot.pageId?.let { pageId ->
+                        snapshot.documentId?.let { it to pageId }
+                    } ?: ensureDocument() ?: return@withLock
+                    val style = BrushStyle(
+                        id = snapshot.activeBrushId,
+                        argb = snapshot.activeColor,
+                        width = snapshot.activeWidth,
+                        pressureSensitivity = snapshot.pressureSensitivity,
                     )
+                    // 真实页按落笔时的 ID 定位。尚未创建的纸面按索引在写事务中解析。
+                    val writes = ink.map { it to nextElementId.incrementAndGet() }
+                    fun command(pages: List<Page>): DocumentCommand.ReplaceElements {
+                        val strokes = writes.map { (piece, id) ->
+                            val pageId = piece.pageId ?: if (pages.isEmpty()) target.second else pages[piece.index].id
+                            StrokeElement(ElementId(id), pageId, id, style, piece.samples)
+                        }
+                        return DocumentCommand.ReplaceElements(target.first, emptyList(), strokes)
+                    }
+
+                    val lastIndex = ink.filter { it.pageId == null }.maxOfOrNull { it.index } ?: 0
+                    if (lastIndex > 0) {
+                        val background = snapshot.continuationBackground
+                        mutableState.update { it.copy(isSaving = true) }
+                        when (val result = documents.applyWithPages(target.first, lastIndex, background, ::command)) {
+                            is DomainResult.Success -> {
+                                acceptCommand(result.value, recordHistory = true)
+                                val lastId = result.value.added[ink.indexOfFirst { it.index == lastIndex }].pageId
+                                val current = mutableState.value
+                                if (current.canvasSession == snapshot.canvasSession && current.pageId == target.second) {
+                                    switchToPage(EditorSurface.Page(lastId), jump = false)
+                                    documents.updateLastActivePage(target.first, lastId)
+                                }
+                            }
+                            is DomainResult.Failure -> {
+                                mutableState.update { it.copy(isSaving = false) }
+                                showWriteFailure(result.error)
+                            }
+                        }
+                    } else {
+                        commit(command(emptyList()), recordHistory = true)
+                    }
+                } finally {
+                    onCompleted()
                 }
-                commit(
-                    DocumentCommand.ReplaceElements(target.first, target.second, emptyList(), strokes),
-                    recordHistory = true,
-                )
-                onCompleted()
             }
         }
     }
 
     fun eraseElements(ids: Set<ElementId>, onCompleted: () -> Unit = {}) {
-        if (ids.isEmpty()) {
-            onCompleted()
-            return
-        }
-        // 擦除目标在手势发生的页面锁定，避免等待写入锁期间页面切换后误删或丢失内容。
-        val snapshot = mutableState.value
-        val documentId = snapshot.documentId
-        val pageId = snapshot.pageId
-        viewModelScope.launch {
-            writeMutex.withLock {
-                if (documentId == null || pageId == null) {
-                    onCompleted()
-                    return@withLock
-                }
-                val removed = snapshot.elements.filter { it.id in ids }
-                if (removed.isEmpty()) {
-                    onCompleted()
-                    return@withLock
-                }
-                if (commit(
-                        DocumentCommand.ReplaceElements(documentId, pageId, removed, emptyList()),
-                        recordHistory = true,
-                    )
-                ) {
-                    discardDocumentIfCanvasIsEmpty(documentId)
-                }
-                onCompleted()
-            }
-        }
+        eraseByPixels(ids, emptyMap(), onCompleted)
     }
 
     fun clearPage() {
@@ -359,8 +368,7 @@ class EditorViewModel @Inject constructor(
         eraseElements(current.elements.mapTo(linkedSetOf(), PageElement::id))
     }
 
-    // 像素橡皮的提交：原笔画整体移除，未被擦除的样本片段按原笔画的样式重新落为新笔画；
-    // 单个 ReplaceElements 命令保证撤销/重做一步完成。
+    // 整笔擦除和像素擦除共用一个跨页命令，只有像素擦除会写回残留片段。
     fun eraseByPixels(
         removedIds: Set<ElementId>,
         piecesByOriginalId: Map<ElementId, List<List<StrokeSample>>>,
@@ -372,20 +380,22 @@ class EditorViewModel @Inject constructor(
         }
         val snapshot = mutableState.value
         val documentId = snapshot.documentId
-        val pageId = snapshot.pageId
+        val removed = buildList {
+            addAll(snapshot.elements.filter { it.id in removedIds })
+            snapshot.pages.filter { it.page.id != snapshot.pageId }.forEach { page ->
+                addAll(page.elements.filter { it.id in removedIds })
+            }
+        }
         viewModelScope.launch {
             writeMutex.withLock {
-                if (documentId == null || pageId == null) {
+                if (documentId == null) {
                     onCompleted()
                     return@withLock
                 }
-                val originals = snapshot.elements.associateBy(PageElement::id)
-                val removed = removedIds.mapNotNull(originals::get)
                 if (removed.isEmpty()) {
                     onCompleted()
                     return@withLock
                 }
-                var orderKey = (snapshot.elements.maxOfOrNull(PageElement::orderKey) ?: 0L) + ORDER_STEP
                 val added = removed.flatMap { original ->
                     val stroke = original as? StrokeElement
                     if (stroke == null) {
@@ -394,10 +404,11 @@ class EditorViewModel @Inject constructor(
                         piecesByOriginalId[stroke.id].orEmpty()
                             .filter { it.size >= MIN_PIECE_SAMPLES }
                             .map { pieceSamples ->
+                                val id = nextElementId.incrementAndGet()
                                 StrokeElement(
-                                    id = ElementId(nextElementId.incrementAndGet()),
-                                    pageId = pageId,
-                                    orderKey = orderKey.also { orderKey += ORDER_STEP },
+                                    id = ElementId(id),
+                                    pageId = stroke.pageId,
+                                    orderKey = id,
                                     style = stroke.style,
                                     samples = pieceSamples,
                                 )
@@ -406,7 +417,7 @@ class EditorViewModel @Inject constructor(
                     }
                 }
                 if (commit(
-                        DocumentCommand.ReplaceElements(documentId, pageId, removed, added),
+                        DocumentCommand.ReplaceElements(documentId, removed, added),
                         recordHistory = true,
                     )
                 ) {
@@ -426,7 +437,7 @@ class EditorViewModel @Inject constructor(
             mutableState.update { it.copy(background = background) }
             return
         }
-        // 背景替换只作用于手势发生时的页面；写入前页面被切走则由 applyLocally 丢弃本地合并。
+        // 背景替换只作用于手势发生时的页面。
         val snapshot = mutableState.value
         val documentId = snapshot.documentId ?: return
         val pageId = snapshot.pageId ?: return
@@ -476,9 +487,9 @@ class EditorViewModel @Inject constructor(
     }
 
     fun undo() {
-        val command = history.commandToUndo() ?: return
         viewModelScope.launch {
             writeMutex.withLock {
+                val command = history.commandToUndo() ?: return@withLock
                 if (commit(command, recordHistory = false)) {
                     history.confirmUndo()
                     discardDocumentIfCanvasIsEmpty(command.documentId)
@@ -489,9 +500,9 @@ class EditorViewModel @Inject constructor(
     }
 
     fun redo() {
-        val command = history.commandToRedo() ?: return
         viewModelScope.launch {
             writeMutex.withLock {
+                val command = history.commandToRedo() ?: return@withLock
                 if (commit(command, recordHistory = false)) {
                     history.confirmRedo()
                     discardDocumentIfCanvasIsEmpty(command.documentId)
@@ -508,10 +519,18 @@ class EditorViewModel @Inject constructor(
     }
 
     fun selectPage(pageId: PageId) {
+        if (mutableState.value.layout == NoteLayout.INFINITE && mutableState.value.pageId == pageId) {
+            mutableState.update { it.copy(canvasSession = it.canvasSession + 1) }
+        } else {
+            focusPage(pageId, jump = true)
+        }
+    }
+
+    fun focusPage(pageId: PageId, jump: Boolean = false) {
         val current = mutableState.value
         if (current.surface == EditorSurface.Page(pageId)) return
         if (current.pages.none { it.page.id == pageId }) return
-        switchToPage(EditorSurface.Page(pageId))
+        switchToPage(EditorSurface.Page(pageId), jump)
         current.documentId?.let { documentId ->
             viewModelScope.launch { documents.updateLastActivePage(documentId, pageId) }
         }
@@ -520,13 +539,15 @@ class EditorViewModel @Inject constructor(
     // 待添加虚拟页仅在最后一页可进入；等待期间可先自定义新页背景。
     fun selectPendingAddPage() {
         val current = mutableState.value
-        if (current.onPendingAddPage) return
-        val onLastPage = current.pageIndex == null || current.pageIndex == current.pageCount - 1
+        if (current.onPendingAddPage || current.layout == NoteLayout.INFINITE) return
+        val blank = current.documentId == null && openedDocumentId == null
+        val onLastPage = blank || current.pageIndex == current.pageCount - 1
         if (!onLastPage) return
         val inherited = current.background.takeUnless { it is PageBackground.Asset }
         mutableState.update {
             it.copy(
                 surface = EditorSurface.PendingAdd,
+                canvasSession = it.canvasSession + 1,
                 pendingAddBackground = inherited ?: it.pendingAddBackground,
             )
         }
@@ -559,14 +580,9 @@ class EditorViewModel @Inject constructor(
     fun addPage(background: PageBackground? = null) {
         viewModelScope.launch {
             writeMutex.withLock {
-                // 空白临时会话首次物化即带首页：落在首页即可，不再额外追加一页。
-                val wasUnmaterialized = mutableState.value.documentId == null
-                val target = ensureDocument() ?: return@withLock
-                if (wasUnmaterialized) {
-                    documents.updateLastActivePage(target.first, target.second)
-                    return@withLock
-                }
+                // 建档会切回首页，先保留待添加页上选定的背景。显式加页始终在首页之后追加。
                 val current = mutableState.value
+                val target = ensureDocument() ?: return@withLock
                 val effectiveBackground = background
                     ?: if (current.onPendingAddPage) {
                         current.pendingAddBackground
@@ -650,7 +666,7 @@ class EditorViewModel @Inject constructor(
             is NameResult.Valid -> result.name
             is NameResult.Invalid -> error("Generated document name is invalid: ${result.problem}")
         }
-        when (val created = documents.createDocument(name, current.pageSize, current.background, clock.nowMillis())) {
+        when (val created = documents.createDocument(name, current.pageSize, current.background, clock.nowMillis(), current.layout)) {
             is DomainResult.Success -> {
                 val document = documents.observeDocument(created.value).filterNotNull().first()
                 openedDocumentId = created.value
@@ -681,6 +697,7 @@ class EditorViewModel @Inject constructor(
                     it.copy(
                         documentId = document.id,
                         documentName = document.name.value,
+                        layout = if (it.documentId == null) document.layout else it.layout,
                     )
                 }
                 // 只有尚未确定展示面时才跟随持久化的最后活跃页；切换页面后的文档回声不再抢占。
@@ -693,7 +710,13 @@ class EditorViewModel @Inject constructor(
         pagesJob = viewModelScope.launch {
             documents.observePageContents(documentId).collect { pages ->
                 val previousIds = mutableState.value.pages.map(PageContent::page).map(Page::id)
-                mutableState.update { it.copy(pages = pages) }
+                mutableState.update { current ->
+                    val oldIndex = previousIds.indexOf(current.pageId)
+                    val newIndex = pages.indexOfFirst { it.page.id == current.pageId }
+                    val moved = current.layout == NoteLayout.INFINITE &&
+                        oldIndex >= 0 && newIndex >= 0 && oldIndex != newIndex
+                    current.copy(pages = pages, canvasSession = if (moved) current.canvasSession + 1 else current.canvasSession)
+                }
                 val activeId = mutableState.value.pageId ?: return@collect
                 if (activeId in previousIds && pages.isNotEmpty() && pages.none { it.page.id == activeId }) {
                     // 展示页在会话外被删除：回退到原位置最近的相邻页并持久化。
@@ -708,14 +731,14 @@ class EditorViewModel @Inject constructor(
     private var observedPageId: PageId? = null
     private var pageJob: Job? = null
 
-    private fun switchToPage(surface: EditorSurface) {
+    private fun switchToPage(surface: EditorSurface, jump: Boolean = true) {
         // 翻页过渡的第一帧就要呈现目标页的完整内容：优先用已观察到的页面列表同步填充，
         // 避免清空元素后等待内容流，新页面先空白再闪现笔迹；页面内容流随后校准。
         // 填充的是目标页自己的内容，不会让上一页的笔迹闪现在新页面上。
         // 待添加虚拟页没有落库内容：保持空元素并沿用当前背景，等待期间可自定义。
         // 临时会话物化（null → Page）与打开文档的首个展示面都不算切面：画布会话状态
         // 保持不变，正在提交的第一笔才不会在物化瞬间从画面上消失又重现。
-        val advancingSession = mutableState.value.surface != null
+        val advancingSession = jump && mutableState.value.surface != null
         val pageId = (surface as? EditorSurface.Page)?.pageId
         val seeded = pageId?.let { id -> mutableState.value.pages.firstOrNull { it.page.id == id } }
         mutableState.update {
@@ -791,6 +814,7 @@ class EditorViewModel @Inject constructor(
                         current.copy(
                             documentId = null,
                             surface = null,
+                            canvasSession = current.canvasSession + 1,
                             pages = emptyList(),
                             documentName = "新文档",
                             elements = emptyList(),
@@ -812,10 +836,7 @@ class EditorViewModel @Inject constructor(
         mutableState.update { it.copy(isSaving = true) }
         return when (val result = documents.apply(command)) {
             is DomainResult.Success -> {
-                applyLocally(command)
-                if (recordHistory) history.recordCommitted(command)
-                updateHistoryState()
-                mutableState.update { it.copy(isSaving = false) }
+                acceptCommand(command, recordHistory)
                 true
             }
             is DomainResult.Failure -> {
@@ -826,16 +847,31 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    private fun applyLocally(command: DocumentCommand) {
+    private fun acceptCommand(command: DocumentCommand, recordHistory: Boolean) {
+        if (recordHistory) history.recordCommitted(command)
+        updateHistoryState()
         mutableState.update { current ->
-            // 命令可能属于已切走的页面：只合并当前展示页的本地状态，其余由页面流重新读取。
-            if (current.pageId != command.pageId) return@update current
             when (command) {
                 is DocumentCommand.ReplaceElements -> {
-                    val removed = command.removed.mapTo(hashSetOf(), PageElement::id)
-                    current.copy(elements = (current.elements.filterNot { it.id in removed } + command.added).sortedBy(PageElement::orderKey))
+                    val removed = (command.removed + command.added).mapTo(hashSetOf(), PageElement::id)
+                    val added = command.added.groupBy(PageElement::pageId)
+                    fun replace(id: PageId?, elements: List<PageElement>): List<PageElement> {
+                        if (id !in command.pageIds) return elements
+                        return (elements.filterNot { it.id in removed } + added[id].orEmpty())
+                            .sortedBy(PageElement::orderKey)
+                    }
+                    current.copy(
+                        elements = replace(current.pageId, current.elements),
+                        pages = current.pages.map {
+                            if (it.page.id in command.pageIds) it.copy(elements = replace(it.page.id, it.elements)) else it
+                        },
+                        isSaving = false,
+                    )
                 }
-                is DocumentCommand.UpdateBackground -> current.copy(background = command.after)
+                is DocumentCommand.UpdateBackground -> current.copy(
+                    background = if (command.pageId == current.pageId) command.after else current.background,
+                    isSaving = false,
+                )
             }
         }
     }
@@ -859,7 +895,6 @@ class EditorViewModel @Inject constructor(
     }
 
     private companion object {
-        const val ORDER_STEP = 1_024L
         const val COLOR_SLOT_PERSIST_DELAY_MILLIS = 300L
         val NAME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss.SSS")
             .withZone(ZoneId.systemDefault())

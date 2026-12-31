@@ -21,6 +21,7 @@ import com.xsgovo.handwrite.core.model.DocumentSnapshot
 import com.xsgovo.handwrite.core.model.DomainFailure
 import com.xsgovo.handwrite.core.model.DomainResult
 import com.xsgovo.handwrite.core.model.LogicalSize
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.Page
 import com.xsgovo.handwrite.core.model.PageContent
@@ -61,6 +62,7 @@ class RoomDocumentRepository(
         size: LogicalSize,
         background: PageBackground,
         nowEpochMillis: Long,
+        layout: NoteLayout,
     ): DomainResult<DocumentId> = guardedWrite {
         database.withTransaction {
             val documentId = dao.insertLibraryItem(
@@ -82,9 +84,13 @@ class RoomDocumentRepository(
                 ),
             )
             background.resourceIdOrNull()?.let { requireResourceReference(it.value, 1) }
-            dao.insertDocumentState(DocumentStateEntity(documentId, pageId))
+            dao.insertDocumentState(DocumentStateEntity(documentId, pageId, layout.name))
             DocumentId(documentId)
         }
+    }
+
+    override suspend fun updateLayout(documentId: DocumentId, layout: NoteLayout): DomainResult<Unit> = guardedWrite {
+        if (dao.updateLayout(documentId.value, layout.name) == 0) throw MissingDocumentException()
     }
 
     override suspend fun deleteDocument(documentId: DocumentId): DomainResult<Unit> = guardedWrite {
@@ -102,18 +108,28 @@ class RoomDocumentRepository(
         nowEpochMillis: Long,
     ): DomainResult<Page> = guardedWrite {
         database.withTransaction {
-            val pageEntity = PageEntity(
-                documentId = documentId.value,
-                orderKey = dao.findMaxPageOrderKey(documentId.value) + ORDER_STEP,
-                logicalWidth = size.width,
-                logicalHeight = size.height,
-                backgroundPayload = PayloadCodec.encodeBackground(background),
-            )
-            val pageId = dao.insertPage(pageEntity)
-            background.resourceIdOrNull()?.let { requireResourceReference(it.value, 1) }
-            dao.touchDocument(documentId.value, clock.nowMillis())
-            pageEntity.copy(id = pageId).toDomain()
+            val page = insertPage(documentId, dao.findMaxPageOrderKey(documentId.value), size, background)
+            dao.touchDocument(documentId.value, nowEpochMillis)
+            page
         }
+    }
+
+    private suspend fun insertPage(
+        documentId: DocumentId,
+        previousOrder: Long,
+        size: LogicalSize,
+        background: PageBackground,
+    ): Page {
+        val entity = PageEntity(
+            documentId = documentId.value,
+            orderKey = previousOrder + ORDER_STEP,
+            logicalWidth = size.width,
+            logicalHeight = size.height,
+            backgroundPayload = PayloadCodec.encodeBackground(background),
+        )
+        val pageId = dao.insertPage(entity)
+        background.resourceIdOrNull()?.let { requireResourceReference(it.value, 1) }
+        return entity.copy(id = pageId).toDomain()
     }
 
     override suspend fun deletePage(documentId: DocumentId, pageId: PageId): DomainResult<Unit> = guardedWrite {
@@ -176,35 +192,56 @@ class RoomDocumentRepository(
         }
     }
 
-    override suspend fun apply(
-        command: DocumentCommand,
-    ): DomainResult<Unit> = guardedWrite {
+    override suspend fun applyWithPages(
+        documentId: DocumentId,
+        throughIndex: Int,
+        background: PageBackground,
+        buildCommand: (List<Page>) -> DocumentCommand.ReplaceElements,
+    ): DomainResult<DocumentCommand.ReplaceElements> = guardedWrite {
         database.withTransaction {
-            if (dao.findDocumentIdForPage(command.pageId.value) != command.documentId.value) {
-                throw MissingPageException()
+            val pages = dao.findPages(documentId.value).mapTo(mutableListOf()) { it.toDomain() }
+            if (pages.isEmpty()) throw MissingPageException()
+            while (pages.size <= throughIndex) {
+                val last = pages.last()
+                pages += insertPage(documentId, last.orderKey, last.size, background)
             }
-            when (command) {
-                is DocumentCommand.ReplaceElements -> {
-                    val removedIds = command.removed.map { it.id.value }
-                    if (removedIds.isNotEmpty()) dao.deleteElements(command.pageId.value, removedIds)
-                    if (command.added.isNotEmpty()) dao.insertElements(command.added.map { it.toEntity() })
-                }
-                is DocumentCommand.UpdateBackground -> {
-                    val beforeResource = command.before.resourceIdOrNull()
-                    val afterResource = command.after.resourceIdOrNull()
-                    if (afterResource != beforeResource) {
-                        afterResource?.let { requireResourceReference(it.value, 1) }
-                    }
-                    if (dao.updateBackground(command.pageId.value, PayloadCodec.encodeBackground(command.after)) == 0) {
-                        throw MissingPageException()
-                    }
-                    if (afterResource != beforeResource) {
-                        beforeResource?.let { requireResourceReference(it.value, -1) }
-                    }
-                }
-            }
-            dao.touchDocumentForPage(command.pageId.value, clock.nowMillis())
+            val command = buildCommand(pages)
+            require(command.documentId == documentId)
+            applyInTransaction(command)
+            command
         }
+    }
+
+    override suspend fun apply(command: DocumentCommand): DomainResult<Unit> = guardedWrite {
+        database.withTransaction { applyInTransaction(command) }
+    }
+
+    private suspend fun applyInTransaction(command: DocumentCommand) {
+        for (pageId in command.pageIds) {
+            if (dao.findDocumentIdForPage(pageId.value) != command.documentId.value) throw MissingPageException()
+        }
+        when (command) {
+            is DocumentCommand.ReplaceElements -> {
+                command.removed.groupBy { it.pageId }.forEach { (pageId, elements) ->
+                    dao.deleteElements(pageId.value, elements.map { it.id.value })
+                }
+                if (command.added.isNotEmpty()) dao.insertElements(command.added.map { it.toEntity() })
+            }
+            is DocumentCommand.UpdateBackground -> {
+                val beforeResource = command.before.resourceIdOrNull()
+                val afterResource = command.after.resourceIdOrNull()
+                if (afterResource != beforeResource) {
+                    afterResource?.let { requireResourceReference(it.value, 1) }
+                }
+                if (dao.updateBackground(command.pageId.value, PayloadCodec.encodeBackground(command.after)) == 0) {
+                    throw MissingPageException()
+                }
+                if (afterResource != beforeResource) {
+                    beforeResource?.let { requireResourceReference(it.value, -1) }
+                }
+            }
+        }
+        dao.touchDocument(command.documentId.value, clock.nowMillis())
     }
 
     private suspend fun <T> guardedWrite(

@@ -47,6 +47,7 @@ import com.xsgovo.handwrite.core.designsystem.LocalHandwriteColors
 import com.xsgovo.handwrite.core.document.ResourceInput
 import com.xsgovo.handwrite.core.model.BackBehavior
 import com.xsgovo.handwrite.core.model.PDF_MIME_TYPE
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.rendering.rememberBackgroundAssetImage
 import java.io.FileNotFoundException
@@ -71,6 +72,7 @@ fun EditorRoute(
     var pagesPanelOpen by remember { mutableStateOf(false) }
     var temporaryEraserActive by remember { mutableStateOf(false) }
     var isSharing by remember { mutableStateOf(false) }
+    var blankTail by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val resources = LocalResources.current
     val shareFailedMessage = stringResource(R.string.editor_share_image_failed)
@@ -88,7 +90,9 @@ fun EditorRoute(
             },
         )
     }
-    val backgroundImage by rememberBackgroundAssetImage(state.background, state.backgroundResource)
+    val backgroundImage by rememberBackgroundAssetImage(
+        state.background, state.backgroundResource.takeIf { state.layout != NoteLayout.INFINITE },
+    )
     // 待添加页的按钮层：无纸面渲染，按钮即待添加页的全部内容；滑入的拖拽阶段按钮
     // 即随页面跟入但不可点，停留在待添加页后才启用交互。
     val pendingAddPageContent: @Composable () -> Unit = {
@@ -162,6 +166,7 @@ fun EditorRoute(
                 }
             },
             isSharing = isSharing,
+            blankTail = blankTail,
             onTool = viewModel::setTool,
             onEraserMode = viewModel::setEraserMode,
             onEraserSize = viewModel::setEraserSize,
@@ -179,6 +184,7 @@ fun EditorRoute(
             onAddPage = { viewModel.addPage() },
             onDeletePage = { confirmDeletePage = true },
             onZoomLock = viewModel::setZoomLocked,
+            onLayout = viewModel::setLayout,
             onBackground = { bg ->
                 if (state.onPendingAddPage) {
                     viewModel.setPendingAddBackground(bg)
@@ -195,20 +201,30 @@ fun EditorRoute(
     // 切换顶部/侧边停靠时复用同一个可移动画布组合，避免销毁重建低延迟湿墨 SurfaceView。
     val movableCanvas = remember {
         movableContentOf<EditorUiState> { currentState ->
-            val prevNeighbor = when (val index = currentState.pageIndex) {
-                null -> currentState.pages.lastOrNull()?.let { EditorNeighbor.Page(it) }
-                else -> if (index > 0) EditorNeighbor.Page(currentState.pages[index - 1]) else null
+            val index = currentState.pageIndex
+            val paged = currentState.layout != NoteLayout.INFINITE
+            val prevNeighbor = when {
+                !paged -> null
+                currentState.onPendingAddPage -> currentState.pages.lastOrNull()?.let { EditorNeighbor.Page(it) }
+                    ?: EditorNeighbor.Blank
+                index != null && index > 0 -> EditorNeighbor.Page(currentState.pages[index - 1])
+                else -> null
             }
-            val nextNeighbor = when (val index = currentState.pageIndex) {
-                null -> null
-                else -> if (index < currentState.pages.size - 1) {
-                    EditorNeighbor.Page(currentState.pages[index + 1])
-                } else {
-                    EditorNeighbor.PendingAdd
-                }
+            val nextNeighbor = when {
+                !paged || currentState.onPendingAddPage -> null
+                currentState.surface == null && currentState.documentId == null -> EditorNeighbor.PendingAdd
+                index == null -> null
+                index < currentState.pages.lastIndex -> EditorNeighbor.Page(currentState.pages[index + 1])
+                else -> EditorNeighbor.PendingAdd
             }
             HandwriteCanvas(
                 surface = currentState.surface,
+                layout = currentState.layout,
+                pages = currentState.pages,
+                continuationBackground = currentState.continuationBackground,
+                findBackground = viewModel::findBackground,
+                onFocusPage = { viewModel.focusPage(it) },
+                onBlankTailChanged = { blankTail = it },
                 canvasSession = currentState.canvasSession,
                 inkingEnabled = !currentState.onPendingAddPage,
                 pageSize = currentState.pageSize,
@@ -243,6 +259,7 @@ fun EditorRoute(
                     }
                     when (target) {
                         is EditorNeighbor.Page -> viewModel.selectPage(target.content.page.id)
+                        EditorNeighbor.Blank -> viewModel.exitPendingAddPage()
                         EditorNeighbor.PendingAdd -> viewModel.selectPendingAddPage()
                         null -> Unit
                     }

@@ -50,6 +50,7 @@ import com.xsgovo.handwrite.core.designsystem.icons.CuteBrushDotButton
 import com.xsgovo.handwrite.core.designsystem.icons.CuteFlatIconButton
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcon
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcons
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PatternType
 import kotlinx.coroutines.delay
@@ -87,6 +88,7 @@ fun EditorToolbar(
     onExport: () -> Unit,
     onShare: () -> Unit,
     isSharing: Boolean,
+    blankTail: Boolean,
     onTool: (EditorTool) -> Unit,
     onEraserMode: (EraserMode) -> Unit,
     onEraserSize: (Int) -> Unit,
@@ -104,12 +106,14 @@ fun EditorToolbar(
     onAddPage: () -> Unit,
     onDeletePage: () -> Unit,
     onZoomLock: (Boolean) -> Unit,
+    onLayout: (NoteLayout) -> Unit,
     onBackground: (PageBackground) -> Unit,
     onImportBackground: () -> Unit,
 ) {
     val primaryScrollState = rememberScrollState()
     var menuExpanded by remember { mutableStateOf(false) }
     var backgroundPanelOpen by remember { mutableStateOf(false) }
+    var layoutPanelOpen by remember { mutableStateOf(false) }
     var widthPanelExpanded by remember { mutableStateOf(false) }
     var widthPanelSlot by remember { mutableStateOf<Int?>(null) }
     var pendingWidthStep by remember { mutableStateOf(state.widthStep.toFloat()) }
@@ -151,7 +155,7 @@ fun EditorToolbar(
                             HandwriteIcon(HandwriteIcons.Share, contentDescription = null)
                         }
                     },
-                    enabled = !isSharing,
+                    enabled = !isSharing && !blankTail,
                     onClick = {
                         shareExportMenuExpanded = false
                         onShare()
@@ -261,7 +265,7 @@ fun EditorToolbar(
         )
         CuteFlatIconButton(
             onClick = onClear,
-            enabled = state.elements.isNotEmpty(),
+            enabled = !blankTail && state.elements.isNotEmpty(),
             icon = HandwriteIcons.ClearPage,
             contentDescription = stringResource(R.string.editor_clear_page),
         )
@@ -291,19 +295,48 @@ fun EditorToolbar(
                 onDismissRequest = {
                     menuExpanded = false
                     backgroundPanelOpen = false
+                    layoutPanelOpen = false
                 },
                 shape = RoundedCornerShape(22.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             ) {
-                if (!backgroundPanelOpen) {
+                if (layoutPanelOpen) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CuteFlatIconButton(
+                            onClick = { layoutPanelOpen = false },
+                            icon = HandwriteIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.editor_canvas_options),
+                        )
+                        Text(stringResource(R.string.editor_note_layout), style = MaterialTheme.typography.titleMedium)
+                    }
+                    NoteLayout.entries.forEach { layout ->
+                        val label = when (layout) {
+                            NoteLayout.HORIZONTAL -> R.string.editor_layout_horizontal
+                            NoteLayout.VERTICAL -> R.string.editor_layout_vertical
+                            NoteLayout.INFINITE -> R.string.editor_layout_infinite
+                        }
+                        CheckableMenuItem(stringResource(label), state.layout == layout) {
+                            menuExpanded = false
+                            layoutPanelOpen = false
+                            onLayout(layout)
+                        }
+                    }
+                } else if (!backgroundPanelOpen) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_note_layout)) },
+                        leadingIcon = { HandwriteIcon(HandwriteIcons.NoteDocument, contentDescription = null) },
+                        onClick = { layoutPanelOpen = true },
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.editor_background)) },
                         leadingIcon = { HandwriteIcon(HandwriteIcons.Background, contentDescription = null) },
+                        enabled = !blankTail,
                         onClick = { backgroundPanelOpen = true },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.editor_import_background)) },
                         leadingIcon = { HandwriteIcon(HandwriteIcons.AddImage, contentDescription = null) },
+                        enabled = !blankTail,
                         onClick = { menuExpanded = false; onImportBackground() },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -316,7 +349,7 @@ fun EditorToolbar(
                         text = { Text(stringResource(R.string.editor_delete_current_page)) },
                         leadingIcon = { HandwriteIcon(HandwriteIcons.DeletePage, contentDescription = null) },
                         onClick = { menuExpanded = false; onDeletePage() },
-                        enabled = state.pageCount > 1,
+                        enabled = !blankTail && state.pageCount > 1,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     DropdownMenuItem(

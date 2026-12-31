@@ -8,7 +8,7 @@ import com.xsgovo.handwrite.core.model.PageId
 /** 可逆的文档修改命令；元素与背景的修改以命令表达，供撤销/重做重放。 */
 sealed interface DocumentCommand {
     val documentId: DocumentId
-    val pageId: PageId
+    val pageIds: Set<PageId>
 
     /** 返回撤销本命令所需的重放命令；ReplaceElements 的逆是 removed 与 added 互换。 */
     fun inverse(): DocumentCommand
@@ -18,13 +18,13 @@ sealed interface DocumentCommand {
 
     data class ReplaceElements(
         override val documentId: DocumentId,
-        override val pageId: PageId,
         val removed: List<PageElement>,
         val added: List<PageElement>,
     ) : DocumentCommand {
+        override val pageIds = (removed + added).mapTo(mutableSetOf(), PageElement::pageId)
+
         init {
-            require(removed.all { it.pageId == pageId })
-            require(added.all { it.pageId == pageId })
+            require(pageIds.isNotEmpty())
             require(removed.map(PageElement::id).toSet().size == removed.size)
             require(added.map(PageElement::id).toSet().size == added.size)
         }
@@ -37,10 +37,12 @@ sealed interface DocumentCommand {
 
     data class UpdateBackground(
         override val documentId: DocumentId,
-        override val pageId: PageId,
+        val pageId: PageId,
         val before: PageBackground,
         val after: PageBackground,
     ) : DocumentCommand {
+        override val pageIds = setOf(pageId)
+
         override fun inverse(): DocumentCommand = copy(before = after, after = before)
 
         override fun estimatedBytes(): Long = 256

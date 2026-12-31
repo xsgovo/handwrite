@@ -8,6 +8,12 @@ object LogicalCanvas {
 
 object PagePattern {
     const val LOGICAL_SPACING = LogicalCanvas.LONG_EDGE / 25
+
+    fun firstLineOffset(logicalTop: Long): Int {
+        if (logicalTop == 0L) return LOGICAL_SPACING
+        val phase = (logicalTop % LOGICAL_SPACING).toInt()
+        return (LOGICAL_SPACING - phase) % LOGICAL_SPACING
+    }
 }
 
 data class LogicalPoint(

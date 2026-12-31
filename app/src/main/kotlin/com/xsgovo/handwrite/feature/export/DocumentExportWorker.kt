@@ -16,6 +16,7 @@ import com.xsgovo.handwrite.core.model.DocumentSnapshot
 import com.xsgovo.handwrite.core.model.DomainResult
 import com.xsgovo.handwrite.core.model.ExportResolution
 import com.xsgovo.handwrite.core.model.ImageFormat
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.rendering.PageImageEncoder
 import com.xsgovo.handwrite.core.rendering.PageRenderEngine
 import com.xsgovo.handwrite.core.rendering.compressFormat
@@ -104,7 +105,8 @@ private suspend fun writeLongImage(
     quality: CompressionQuality,
 ) {
     val rawWidth = resolution.longEdge()
-    val rawGap = (rawWidth / 100).coerceAtLeast(8)
+    val continuous = snapshot.document.layout == NoteLayout.INFINITE
+    val rawGap = if (continuous) 0 else (rawWidth / 100).coerceAtLeast(8)
     val rawHeights = snapshot.pages.map { page ->
         (rawWidth * page.page.size.height.toDouble() / page.page.size.width).roundToInt().coerceAtLeast(1)
     }
@@ -113,15 +115,19 @@ private suspend fun writeLongImage(
     val scaleForHeight = (MAX_LONG_IMAGE_EDGE.toDouble() / rawTotalHeight).coerceAtMost(1.0)
     val scale = minOf(scaleForPixels, scaleForHeight)
     val width = (rawWidth * scale).roundToInt().coerceAtLeast(1)
-    val gap = (rawGap * scale).roundToInt().coerceAtLeast(1)
+    val gap = if (continuous) 0 else (rawGap * scale).roundToInt().coerceAtLeast(1)
     val heights = rawHeights.map { (it * scale).roundToInt().coerceAtLeast(1) }
     val totalHeight = heights.sum() + gap * (snapshot.pages.size - 1).coerceAtLeast(0)
     val combined = Bitmap.createBitmap(width, totalHeight, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(combined).apply { drawColor(Color.WHITE) }
     var top = 0
+    var logicalTop = 0L
     try {
         snapshot.pages.zip(heights).forEach { (page, height) ->
-            val rendered = renderer.renderPage(page, width, height, forceOpaque = imageFormat.isLossy())
+            val rendered = renderer.renderPage(
+                page, width, height, forceOpaque = imageFormat.isLossy(), logicalTop = logicalTop,
+            )
+            if (continuous) logicalTop += page.page.size.height
             canvas.drawBitmap(rendered, 0f, top.toFloat(), null)
             rendered.recycle()
             top += height + gap

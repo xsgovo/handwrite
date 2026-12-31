@@ -105,8 +105,8 @@ interface HandwriteDao {
     @Query("UPDATE pages SET orderKey = :orderKey WHERE id = :pageId")
     suspend fun updatePageOrderKey(pageId: Long, orderKey: Long): Int
 
-    @Query("UPDATE library_items SET modifiedAtEpochMillis = :now WHERE id = (SELECT documentId FROM pages WHERE id = :pageId)")
-    suspend fun touchDocumentForPage(pageId: Long, now: Long)
+    @Query("UPDATE document_states SET layout = :layout WHERE documentId = :documentId")
+    suspend fun updateLayout(documentId: Long, layout: String): Int
 
     @Query("UPDATE resources SET referenceCount = referenceCount + :delta WHERE id = :resourceId AND referenceCount + :delta >= 0")
     suspend fun adjustResourceReferenceCount(resourceId: Long, delta: Long): Int

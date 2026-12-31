@@ -10,6 +10,7 @@ import com.xsgovo.handwrite.core.model.ElementId
 import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.NameResult
 import com.xsgovo.handwrite.core.model.Page
+import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PageContent
 import com.xsgovo.handwrite.core.model.PageElement
@@ -22,6 +23,7 @@ internal fun DocumentBundle.toDomain(): Document = Document(
     createdAtEpochMillis = item.createdAtEpochMillis,
     modifiedAtEpochMillis = item.modifiedAtEpochMillis,
     lastActivePageId = PageId(state.lastActivePageId),
+    layout = NoteLayout.entries.firstOrNull { it.name == state.layout } ?: NoteLayout.HORIZONTAL,
 )
 
 internal fun PageBundle.toDomain(): PageContent {

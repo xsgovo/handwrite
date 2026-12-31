@@ -23,6 +23,10 @@
     <string name="editor_redo">重做</string>
     <string name="editor_clear_page">清空页面</string>
     <string name="editor_canvas_options">画布选项</string>
+    <string name="editor_note_layout">笔记风格</string>
+    <string name="editor_layout_horizontal">横向翻页</string>
+    <string name="editor_layout_vertical">垂直翻页</string>
+    <string name="editor_layout_infinite">向下无限滚动</string>
     <string name="editor_background">背景</string>
     <string name="editor_import_background">导入图片或 PDF 背景</string>
     <string name="editor_add_page">添加页面</string>

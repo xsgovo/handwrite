@@ -1,5 +1,6 @@
 package com.xsgovo.handwrite.core.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -38,6 +39,7 @@ object LibraryItemKinds {
 data class DocumentStateEntity(
     @PrimaryKey val documentId: Long,
     val lastActivePageId: Long,
+    @ColumnInfo(defaultValue = "'HORIZONTAL'") val layout: String,
 )
 
 @Entity(
