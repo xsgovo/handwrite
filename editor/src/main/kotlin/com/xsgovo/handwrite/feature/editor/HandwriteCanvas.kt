@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableFloatStateOf
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.withSave
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.strokes.Stroke
 import com.xsgovo.handwrite.core.designsystem.LocalHandwriteColors
@@ -96,7 +99,8 @@ import com.xsgovo.handwrite.core.model.PatternType
 import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
 import com.xsgovo.handwrite.core.model.StrokeElement
-import com.xsgovo.handwrite.core.model.StrokeSample
+import com.xsgovo.handwrite.core.model.ErasePath
+import com.xsgovo.handwrite.core.rendering.PreparedStroke
 import com.xsgovo.handwrite.core.rendering.InkDocumentRenderer
 import com.xsgovo.handwrite.core.rendering.createInkBrush
 import com.xsgovo.handwrite.core.rendering.rememberBackgroundAssetImage
@@ -107,7 +111,6 @@ import kotlin.math.sign
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicLong
 
 private data class PendingInk(val stroke: Stroke, val originIndex: Int)
 
@@ -115,7 +118,7 @@ private data class VisiblePaper(
     val slot: CanvasSlot,
     val background: PageBackground,
     val image: ImageBitmap?,
-    val prepared: List<Stroke>,
+    val prepared: List<PreparedStroke>,
 )
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -152,11 +155,7 @@ internal fun HandwriteCanvas(
     onZoomChanged: (Int) -> Unit,
     onStrokesFinished: (List<PageInk>, onCompleted: () -> Unit) -> Unit,
     onEraseFinished: (Set<ElementId>, onCompleted: () -> Unit) -> Unit,
-    onErasePixelsFinished: (
-        removedIds: Set<ElementId>,
-        piecesByOriginalId: Map<ElementId, List<List<StrokeSample>>>,
-        onCompleted: () -> Unit,
-    ) -> Unit,
+    onErasePixelsFinished: (Map<PageId, ErasePath>, onCompleted: () -> Unit) -> Unit,
     onToggleEraser: () -> Unit,
     onUndo: () -> Unit,
     // 拖拽方向上的相邻展示面：真实页由画布绘制预览，待添加虚拟页由内容槽位呈现。
@@ -175,19 +174,14 @@ internal fun HandwriteCanvas(
     // 以下会话状态均以 canvasSession 为生命周期：真实切面即重置，物化保持。
     var erasedIds by remember(canvasSession) { mutableStateOf<Set<ElementId>>(emptySet()) }
     var pendingErasedIds by remember(canvasSession) { mutableStateOf<Set<ElementId>>(emptySet()) }
-    // 像素橡皮的擦除预览：原笔画 id → 存留片段（负数临时 id 仅供显示），手势结束时一并提交。
-    var pixelErasePieces by remember(canvasSession) { mutableStateOf<Map<ElementId, List<StrokeElement>>>(emptyMap()) }
-    var pixelErasedIds by remember(canvasSession) { mutableStateOf<Set<ElementId>>(emptySet()) }
-    // 已提交给 ViewModel、等待持久化回执的擦除内容；失败时恢复显示。
-    var pendingPixelPieces by remember(canvasSession) { mutableStateOf<Map<ElementId, List<StrokeElement>>>(emptyMap()) }
-    var pendingPixelErasedIds by remember(canvasSession) { mutableStateOf<Set<ElementId>>(emptySet()) }
-    // 像素橡皮光标位置（屏幕坐标），用于绘制可调大小的橡皮圆盘。
+    val pixelTrails = remember(canvasSession) { mutableStateListOf<PixelTrail>() }
     var pixelEraseCursor by remember(canvasSession) { mutableStateOf<Offset?>(null) }
-    // 预览片段每次重切都分配全新临时 id：渲染层按笔画 id 缓存 Ink 笔画且不看内容，
-    // 复用 id 会让切分预览永远停留在首次接触时的内容。
-    val previewPieceIds = remember { AtomicLong(0) }
-    // 笔画包围盒在会话内不变，缓存后每次擦除事件对未触及笔画只需常数级剔除。
-    val strokeBoundsCache = remember(canvasSession) { mutableMapOf<ElementId, Rect>() }
+    DisposableEffect(canvasSession, layout, tool, eraserMode, eraserSize, inputMode, sideButtonAction) {
+        onDispose {
+            pixelTrails.removeAll { !it.finished }
+            pixelEraseCursor = null
+        }
+    }
     // 正在提交、尚未进入持久层状态的笔画回显：以 canvasSession 为生命周期，物化时保留，
     // 避免第一笔在建档期间（elements 尚未填充）从画面上消失。
     var pendingStrokes by remember(canvasSession) { mutableStateOf<List<PendingInk>>(emptyList()) }
@@ -323,81 +317,6 @@ internal fun HandwriteCanvas(
         if (hits.isNotEmpty()) erasedIds = erasedIds + hits
     }
 
-    // 预览片段用递减的负数临时 id，避免与持久化 id 冲突；提交时由 ViewModel 重新分配。
-    fun previewPieces(stroke: StrokeElement, pieces: List<List<StrokeSample>>): List<StrokeElement> =
-        pieces.mapIndexed { _, pieceSamples ->
-            StrokeElement(
-                id = ElementId(previewPieceIds.decrementAndGet()),
-                pageId = stroke.pageId,
-                orderKey = stroke.orderKey,
-                style = stroke.style,
-                samples = pieceSamples,
-            )
-        }
-
-    fun strokeBounds(stroke: StrokeElement): Rect = strokeBoundsCache.getOrPut(stroke.id) {
-        var left = Int.MAX_VALUE
-        var top = Int.MAX_VALUE
-        var right = Int.MIN_VALUE
-        var bottom = Int.MIN_VALUE
-        stroke.samples.forEach { sample ->
-            if (sample.point.x < left) left = sample.point.x
-            if (sample.point.x > right) right = sample.point.x
-            if (sample.point.y < top) top = sample.point.y
-            if (sample.point.y > bottom) bottom = sample.point.y
-        }
-        Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
-    }
-
-    // 相邻路径点的间距不超过采样步长，端点都远于包围盒 hitRadius + 步长的线段必然
-    // 碰不到笔画；按此剪除后，长距离擦除不会让每次重算都扫描整条不断增长的路径。
-    fun pruneErasePath(path: List<LogicalPoint>, bounds: Rect, hitRadius: Float): List<LogicalPoint> {
-        val reach = hitRadius + (eraserSize / 4f).coerceAtLeast(ERASER_PATH_MIN_STEP.toFloat())
-        val pruned = path.filter { point ->
-            point.x >= bounds.left - reach && point.x <= bounds.right + reach &&
-                point.y >= bounds.top - reach && point.y <= bounds.bottom + reach
-        }
-        return if (pruned.size == path.size) path else pruned
-    }
-
-    fun erasePixelsAlongPath(path: List<LogicalPoint>, slot: CanvasSlot) {
-        if (path.isEmpty()) return
-        val eraserRadius = eraserSize / 2f
-        val cursorX = path.last().x.toFloat()
-        val cursorY = path.last().y.toFloat()
-        strokesFor(slot).asSequence()
-            .filterNot { it.id in erasedIds || it.id in pendingErasedIds || it.id in pixelErasedIds }
-            .forEach { stroke ->
-                val hitRadius = eraserRadius + stroke.style.width / 2f
-                val bounds = strokeBounds(stroke)
-                // 圆盘未触及包围盒的笔画不会被新路径点影响，既有预览保持不变；
-                // 手写笔报点率很高，这一步剔除决定了擦除的整体开销。
-                if (cursorX < bounds.left - hitRadius || cursorX > bounds.right + hitRadius ||
-                    cursorY < bounds.top - hitRadius || cursorY > bounds.bottom + hitRadius
-                ) {
-                    return@forEach
-                }
-                val localPath = pruneErasePath(path, bounds, hitRadius)
-                if (localPath.isEmpty()) return@forEach
-                val pieces = splitStrokeByErasePath(
-                    samples = stroke.samples,
-                    erasePath = localPath,
-                    pageSize = slot.transform.pageSize,
-                    tipRadius = stroke.style.width / 2f,
-                    hitRadius = hitRadius,
-                )
-                when {
-                    pieces.isEmpty() -> {
-                        pixelErasePieces = pixelErasePieces - stroke.id
-                        pixelErasedIds = pixelErasedIds + stroke.id
-                    }
-                    pieces.size == 1 && pieces.single().size == stroke.samples.size ->
-                        pixelErasePieces = pixelErasePieces - stroke.id
-                    else -> pixelErasePieces = pixelErasePieces + (stroke.id to previewPieces(stroke, pieces))
-                }
-            }
-    }
-
     fun applyPanDelta(delta: Offset) {
         if (delta != Offset.Zero) pan = currentTransform.clampPan(pan + delta)
     }
@@ -477,9 +396,10 @@ internal fun HandwriteCanvas(
             var gestureMode: TwoFingerGestureMode? = null
             var gestureZoom = currentZoom
             var sideActionHandled = false
+            var multiTouch = false
             var navStartPos: Offset? = null
             var navSlopPassed = false
-            val erasePaths = mutableMapOf<Int, MutableList<LogicalPoint>>()
+            var trail: PixelTrail? = null
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val pressed = event.changes.filter { it.pressed }
@@ -511,7 +431,7 @@ internal fun HandwriteCanvas(
                         continue
                     }
                 }
-                val sidePressed = motionEvent?.buttonState?.and(
+                val sidePressed = (motionEvent?.buttonState ?: 0).and(
                     MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY,
                 ) != 0
                 val sideForEraser = sidePressed && sideButtonAction == SideButtonAction.TEMPORARY_ERASER
@@ -527,6 +447,10 @@ internal fun HandwriteCanvas(
                 }
 
                 if (pressed.size >= 2) {
+                    multiTouch = true
+                    trail?.let { pixelTrails.remove(it) }
+                    trail = null
+                    pixelEraseCursor = null
                     navStartPos = null
                     navSlopPassed = false
                     event.changes.forEach { it.consume() }
@@ -639,26 +563,30 @@ internal fun HandwriteCanvas(
                         }
                             erasing && contactActive && inkingEnabledState -> {
                                 change.consume()
+                                if (multiTouch || motionEvent?.actionMasked == MotionEvent.ACTION_CANCEL) {
+                                    trail?.let { pixelTrails.remove(it) }
+                                    trail = null
+                                    continue
+                                }
                                 val pixel = eraserMode == EraserMode.PIXEL
                                 if (pixel) pixelEraseCursor = change.position
                                 val radius = if (pixel) eraserSize / 2f else (900f / (currentZoom / 100f)).coerceAtLeast(180f)
-                                // 接缝两侧都可能有同一笔的可见部分，橡皮中心必须保留真实页内偏移。
-                                if (slot != null) for (target in currentViewport.slots) {
-                                    val logical = target.transform.toLogical(change.position)
-                                    if (!target.transform.pageSize.intersectsDisk(logical, radius)) continue
-                                    if (!pixel) {
-                                        eraseAt(logical, target, radius)
-                                        continue
+                                if (pixel) {
+                                    val active = trail ?: PixelTrail(eraserSize).also {
+                                        trail = it
+                                        pixelTrails.add(it)
                                     }
-                                    val erasePath = erasePaths.getOrPut(target.index) { mutableListOf() }
-                                    // 按步长采样，线段命中覆盖点间区域，避免逐事件全量重算。
-                                    val step = (eraserSize / 4f).coerceAtLeast(ERASER_PATH_MIN_STEP.toFloat())
-                                    val last = erasePath.lastOrNull()
-                                    if (last == null ||
-                                        abs(logical.x - last.x) >= step || abs(logical.y - last.y) >= step
-                                    ) {
-                                        erasePath += logical
-                                        erasePixelsAlongPath(erasePath, target)
+                                    for (target in currentViewport.slots) {
+                                        val id = target.pageId ?: continue
+                                        change.historical.forEach { sample ->
+                                            active.append(id, target.transform.toLogical(sample.position))
+                                        }
+                                        active.append(id, target.transform.toLogical(change.position))
+                                    }
+                                } else if (slot != null) {
+                                    for (target in currentViewport.slots) {
+                                        val logical = target.transform.toLogical(change.position)
+                                        if (target.transform.pageSize.intersectsDisk(logical, radius)) eraseAt(logical, target, radius)
                                     }
                                 }
                             }
@@ -732,18 +660,12 @@ internal fun HandwriteCanvas(
                 }
             }
 
-            val pixelRemovedIds = pixelErasePieces.keys + pixelErasedIds
-            if (pixelRemovedIds.isNotEmpty()) {
-                val piecesByOriginalId = pixelErasePieces.mapValues { (_, pieces) ->
-                    pieces.map(StrokeElement::samples)
-                }
-                pendingPixelPieces = pixelErasePieces
-                pendingPixelErasedIds = pixelErasedIds
-                pixelErasePieces = emptyMap()
-                pixelErasedIds = emptySet()
-                erasePixelsCallback(pixelRemovedIds, piecesByOriginalId) {
-                    pendingPixelPieces = emptyMap()
-                    pendingPixelErasedIds = emptySet()
+            trail?.let { completed ->
+                erasePixelsCallback(completed.snapshot()) {
+                    scope.launch {
+                        androidx.compose.runtime.withFrameNanos { }
+                        pixelTrails.remove(completed)
+                    }
                 }
             }
         }
@@ -772,8 +694,7 @@ internal fun HandwriteCanvas(
     }
 
     val inkRenderer = remember { InkDocumentRenderer() }
-    val hiddenOriginalIds = erasedIds + pendingErasedIds +
-        pixelErasePieces.keys + pixelErasedIds + pendingPixelPieces.keys + pendingPixelErasedIds
+    val hiddenOriginalIds = erasedIds + pendingErasedIds
     val papers = viewport.slots.map { slot ->
         key(slot.index) {
             val content = if (infinite) pages.getOrNull(slot.index) else null
@@ -791,10 +712,8 @@ internal fun HandwriteCanvas(
             } else if (active) backgroundImage else null
             val source = if (active) strokes else content?.elements.orEmpty()
             val renderer = if (infinite) remember { InkDocumentRenderer() } else inkRenderer
-            val prepared = remember(source, hiddenOriginalIds, pixelErasePieces, pendingPixelPieces) {
-                val pieces = (pixelErasePieces.values + pendingPixelPieces.values).flatten()
-                    .filter { it.pageId == slot.pageId }
-                val display = source.filterIsInstance<StrokeElement>().filterNot { it.id in hiddenOriginalIds } + pieces
+            val prepared = remember(source, hiddenOriginalIds) {
+                val display = source.filterIsInstance<StrokeElement>().filterNot { it.id in hiddenOriginalIds }
                 runCatching { renderer.prepare(display) }
                     .onFailure { error -> Log.e(LOG_TAG, "Unable to prepare persisted Ink stroke", error) }
                     .getOrDefault(emptyList())
@@ -912,6 +831,8 @@ internal fun HandwriteCanvas(
                                     scale = transform.scale,
                                     transparentFillColor = transparentPageColor,
                                     assetImage = paper.image,
+                                    pixelTrails = pixelTrails,
+                                    pageId = paper.slot.pageId,
                                     preparedStrokes = paper.prepared,
                                     continuousTop = if (infinite) {
                                         paper.slot.index.toLong() * pageSize.height
@@ -1047,13 +968,10 @@ internal const val MAX_ZOOM_PERCENT = 400
 // 透明页面填充的主题色不透明度：过低会与桌面混淆，过高则失去通透感。
 internal const val TRANSPARENT_PAGE_FILL_ALPHA = 0.45f
 
-// 像素橡皮大小为逻辑直径（文档坐标，随缩放同步）；下限覆盖常用笔宽，上限到笔画橡皮半径的两倍。
+// 光标和擦除轨迹均使用页面逻辑直径。
 internal const val MIN_ERASER_SIZE = 200
-internal const val MAX_ERASER_SIZE = 2_000
+internal const val MAX_ERASER_SIZE = 5_000
 internal const val DEFAULT_ERASER_SIZE = 600
-
-// 擦除路径的最小采样步长（逻辑单位）：路径按不小于该值的间距记录，限制路径规模。
-internal const val ERASER_PATH_MIN_STEP = 32
 
 // 纵横翻页使用相同的松手阈值和落位时间。
 internal const val PAGE_SWIPE_COMMIT_THRESHOLD_DP = 96
@@ -1084,7 +1002,9 @@ private fun DrawScope.drawPaperLayer(
     scale: Float,
     transparentFillColor: Color,
     assetImage: ImageBitmap?,
-    preparedStrokes: List<Stroke>,
+    preparedStrokes: List<PreparedStroke>,
+    pageId: PageId? = null,
+    pixelTrails: List<PixelTrail> = emptyList(),
     continuousTop: Long? = null,
 ) {
     val fill = background.baseColor(transparentFillColor)
@@ -1126,7 +1046,11 @@ private fun DrawScope.drawPaperLayer(
             }
             else -> Unit
         }
-        renderer.draw(this, preparedStrokes, scale, rect.left, rect.top)
+        val canvas = drawContext.canvas.nativeCanvas
+        canvas.withSave {
+            if (pageId != null) pixelTrails.forEach { it.clip(canvas, pageId, rect.topLeft, scale) }
+            renderer.draw(this@drawPaperLayer, preparedStrokes, scale, rect.left, rect.top)
+        }
     }
 }
 
@@ -1286,85 +1210,6 @@ private fun LogicalSize.intersectsDisk(point: LogicalPoint, radius: Float): Bool
     val dx = (point.x - point.x.coerceIn(0, width)).toFloat()
     val dy = (point.y - point.y.coerceIn(0, height)).toFloat()
     return dx * dx + dy * dy <= radius * radius
-}
-
-// 像素橡皮的切分规则：样本点到擦除路径（点/线段）的距离不超过命中半径（橡皮半径 + 半个
-// 笔宽）即被擦除；存留样本按原顺序分段，不足两个点的片段无法构成笔画，直接丢弃。
-internal const val MIN_PIECE_SAMPLES = 2
-
-internal fun splitStrokeByErasePath(
-    samples: List<StrokeSample>,
-    erasePath: List<LogicalPoint>,
-    pageSize: LogicalSize,
-    tipRadius: Float,
-    hitRadius: Float,
-): List<List<StrokeSample>> {
-    if (samples.isEmpty()) return emptyList()
-    if (erasePath.isEmpty()) return listOf(samples)
-    val hitRadiusSquared = hitRadius * hitRadius
-    val erased = BooleanArray(samples.size)
-    var anyErased = false
-    samples.forEachIndexed { index, sample ->
-        if (!pageSize.intersectsDisk(sample.point, tipRadius)) return@forEachIndexed
-        val x = sample.point.x.toFloat()
-        val y = sample.point.y.toFloat()
-        var previousX = Float.NaN
-        var previousY = Float.NaN
-        for (point in erasePath) {
-            val pointX = point.x.toFloat()
-            val pointY = point.y.toFloat()
-            val hit = if (previousX.isNaN()) {
-                squaredDistance(x, y, pointX, pointY) <= hitRadiusSquared
-            } else {
-                squaredSegmentDistance(x, y, previousX, previousY, pointX, pointY) <= hitRadiusSquared
-            }
-            if (hit) {
-                erased[index] = true
-                anyErased = true
-                break
-            }
-            previousX = pointX
-            previousY = pointY
-        }
-    }
-    if (!anyErased) return listOf(samples)
-    val pieces = mutableListOf<List<StrokeSample>>()
-    var current = mutableListOf<StrokeSample>()
-    samples.forEachIndexed { index, sample ->
-        if (erased[index]) {
-            if (current.size >= MIN_PIECE_SAMPLES) pieces += current
-            current = mutableListOf()
-        } else {
-            current += sample
-        }
-    }
-    if (current.size >= MIN_PIECE_SAMPLES) pieces += current
-    return pieces
-}
-
-private fun squaredDistance(x: Float, y: Float, otherX: Float, otherY: Float): Float {
-    val dx = x - otherX
-    val dy = y - otherY
-    return dx * dx + dy * dy
-}
-
-private fun squaredSegmentDistance(
-    x: Float,
-    y: Float,
-    ax: Float,
-    ay: Float,
-    bx: Float,
-    by: Float,
-): Float {
-    val abX = bx - ax
-    val abY = by - ay
-    val apX = x - ax
-    val apY = y - ay
-    val lengthSquared = abX * abX + abY * abY
-    val t = if (lengthSquared == 0f) 0f else ((apX * abX + apY * abY) / lengthSquared).coerceIn(0f, 1f)
-    val dx = apX - abX * t
-    val dy = apY - abY * t
-    return dx * dx + dy * dy
 }
 
 // 临时橡皮只跟随手写笔侧键位；系统返回等交互会终结指针事件流，侧键释放事件可能不再

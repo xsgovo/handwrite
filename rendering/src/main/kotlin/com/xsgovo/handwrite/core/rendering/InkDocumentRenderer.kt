@@ -1,6 +1,7 @@
 package com.xsgovo.handwrite.core.rendering
 
 import android.graphics.Matrix
+import android.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -31,23 +32,41 @@ import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.sqrt
 
+class PreparedStroke internal constructor(internal val ink: Stroke, internal val masks: List<Path>)
+
 class InkDocumentRenderer {
     private val renderer = CanvasStrokeRenderer.create()
-    private val strokeCache = StableIdCache<ElementId, Stroke>()
+    private val strokeCache = StableIdCache<ElementId, PreparedStroke>()
 
     // 绘制路径上复用的变换矩阵；本类的绘制调用都在主线程，无并发写风险。
     private val scratchTransform = Matrix()
 
-    fun prepare(strokes: List<StrokeElement>): List<Stroke> =
-        strokeCache.update(strokes, StrokeElement::id, ::toInkStroke)
+    fun prepare(strokes: List<StrokeElement>): List<PreparedStroke> =
+        strokeCache.update(strokes, StrokeElement::id) { element ->
+            PreparedStroke(toInkStroke(element), element.erasures.map { it.outline() })
+        }
 
     fun draw(
         scope: DrawScope,
-        strokes: List<Stroke>,
+        strokes: List<PreparedStroke>,
         scale: Float,
         left: Float,
         top: Float,
-    ) = drawStrokes(scope, strokes, scale, left, top)
+    ) {
+        if (strokes.isEmpty()) return
+        drawStrokes(scope, scale, left, top) { canvas, transform ->
+            for (stroke in strokes) {
+                if (stroke.masks.isEmpty()) {
+                    renderer.draw(canvas, stroke.ink, transform)
+                } else {
+                    val saved = canvas.save()
+                    stroke.masks.forEach { canvas.clipOutPath(it) }
+                    renderer.draw(canvas, stroke.ink, transform)
+                    canvas.restoreToCount(saved)
+                }
+            }
+        }
+    }
 
     fun drawInProgress(
         scope: DrawScope,
@@ -55,16 +74,20 @@ class InkDocumentRenderer {
         scale: Float,
         left: Float,
         top: Float,
-    ) = drawStrokes(scope, strokes, scale, left, top)
+    ) {
+        if (strokes.isEmpty()) return
+        drawStrokes(scope, scale, left, top) { canvas, transform ->
+            strokes.forEach { renderer.draw(canvas, it, transform) }
+        }
+    }
 
-    private fun drawStrokes(
+    private inline fun drawStrokes(
         scope: DrawScope,
-        strokes: List<Stroke>,
         scale: Float,
         left: Float,
         top: Float,
+        draw: (android.graphics.Canvas, Matrix) -> Unit,
     ) {
-        if (strokes.isEmpty()) return
         val transform = scratchTransform.apply {
             setValues(
                 floatArrayOf(
@@ -82,7 +105,7 @@ class InkDocumentRenderer {
                 // 的 API 注释），仅供抗锯齿与纹理质量计算；真正定位笔画的是这里的 concat。
                 // 两处传同一个矩阵是刻意的，不要删掉任何一处。
                 nativeCanvas.concat(transform)
-                strokes.forEach { stroke -> renderer.draw(nativeCanvas, stroke, transform) }
+                draw(nativeCanvas, transform)
             } finally {
                 nativeCanvas.restoreToCount(saveCount)
             }
@@ -179,10 +202,6 @@ fun Stroke.intersectsPage(size: LogicalSize, top: Int = 0): Boolean {
     )
     return shape.intersects(paper, AffineTransform.IDENTITY)
 }
-
-// 像素擦除可能切出完全在纸外的片段，不能让它们单独留在文档里。
-fun StrokeElement.hasVisibleInk(size: LogicalSize): Boolean =
-    samples.any { size.contains(it.point) } || toInkStroke(this).intersectsPage(size)
 
 internal fun toInkStroke(stroke: StrokeElement): Stroke {
     val inputs = MutableStrokeInputBatch()

@@ -57,7 +57,7 @@ import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcons
 import kotlin.math.roundToInt
 
 private val BRUSH_WIDTH_QUICK_PRESETS = listOf(12, 32, 60, 90)
-private val ERASER_SIZE_QUICK_PRESETS = listOf(300, 600, 1100, 1800)
+private val ERASER_SIZE_QUICK_PRESETS = listOf(300, 600, 1500, 3000, 5000)
 
 @Composable
 internal fun BrushWidthDropdownMenu(
@@ -586,7 +586,7 @@ internal fun DrawScope.drawCutePixelEraserCircle(
     haloColor: Color,
 ) {
     if (radiusPx <= 0.5f) return
-    val dashEffect = PathEffect.dashPathEffect(
+    val dashEffect = if (radiusPx < 9.dp.toPx()) null else PathEffect.dashPathEffect(
         intervals = floatArrayOf(3.5.dp.toPx(), 6.dp.toPx()),
         phase = 0f,
     )
@@ -596,13 +596,15 @@ internal fun DrawScope.drawCutePixelEraserCircle(
         radius = radiusPx,
         center = center,
     )
-    // 2. 深浅纸面通用的柔和外衬环，保证高对比度与干净边界
+    // 描边向内收半个线宽，最外沿与实际裁剪半径一致。
+    val halo = minOf(3.2.dp.toPx(), radiusPx * 0.7f)
+    val ring = minOf(2.dp.toPx(), radiusPx * 0.4f)
     drawCircle(
         color = haloColor.copy(alpha = 0.76f),
-        radius = radiusPx,
+        radius = radiusPx - halo / 2,
         center = center,
         style = Stroke(
-            width = 3.2.dp.toPx(),
+            width = halo,
             cap = StrokeCap.Round,
             pathEffect = dashEffect,
         ),
@@ -610,10 +612,10 @@ internal fun DrawScope.drawCutePixelEraserCircle(
     // 3. 可爱圆头胶囊虚线环
     drawCircle(
         color = accentColor,
-        radius = radiusPx,
+        radius = radiusPx - ring / 2,
         center = center,
         style = Stroke(
-            width = 2.dp.toPx(),
+            width = ring,
             cap = StrokeCap.Round,
             pathEffect = dashEffect,
         ),

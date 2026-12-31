@@ -33,10 +33,12 @@ import com.xsgovo.handwrite.core.model.PageTemplate
 import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
 import com.xsgovo.handwrite.core.model.StrokeElement
-import com.xsgovo.handwrite.core.rendering.inspectAsset
+import com.xsgovo.handwrite.core.model.ErasePath
+import com.xsgovo.handwrite.core.rendering.PixelEraser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.xsgovo.handwrite.core.rendering.ImportedAsset
-import com.xsgovo.handwrite.core.model.StrokeSample
-import com.xsgovo.handwrite.core.rendering.hasVisibleInk
+import com.xsgovo.handwrite.core.rendering.inspectAsset
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import java.time.ZoneId
@@ -368,7 +370,22 @@ class EditorViewModel @Inject constructor(
     }
 
     fun eraseElements(ids: Set<ElementId>, onCompleted: () -> Unit = {}) {
-        eraseByPixels(ids, emptyMap(), onCompleted)
+        val snapshot = mutableState.value
+        val documentId = snapshot.documentId
+        val removed = snapshot.elements.filter { it.id in ids } + snapshot.pages
+            .filter { it.page.id != snapshot.pageId }.flatMap { page -> page.elements.filter { it.id in ids } }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    if (documentId == null || removed.isEmpty()) return@withLock
+                    if (commit(DocumentCommand.ReplaceElements(documentId, removed, emptyList()), true)) {
+                        discardDocumentIfCanvasIsEmpty(documentId)
+                    }
+                }
+            } finally {
+                onCompleted()
+            }
+        }
     }
 
     fun clearPage() {
@@ -377,61 +394,36 @@ class EditorViewModel @Inject constructor(
         eraseElements(current.elements.mapTo(linkedSetOf(), PageElement::id))
     }
 
-    // 整笔擦除和像素擦除共用一个跨页命令，只有像素擦除会写回残留片段。
-    fun eraseByPixels(
-        removedIds: Set<ElementId>,
-        piecesByOriginalId: Map<ElementId, List<List<StrokeSample>>>,
-        onCompleted: () -> Unit = {},
-    ) {
-        if (removedIds.isEmpty()) {
-            onCompleted()
-            return
-        }
-        val snapshot = mutableState.value
-        val documentId = snapshot.documentId
-        val removed = buildList {
-            addAll(snapshot.elements.filter { it.id in removedIds })
-            snapshot.pages.filter { it.page.id != snapshot.pageId }.forEach { page ->
-                addAll(page.elements.filter { it.id in removedIds })
-            }
-        }
+    fun eraseByPixels(paths: Map<PageId, ErasePath>, onCompleted: () -> Unit) {
         viewModelScope.launch {
-            writeMutex.withLock {
-                if (documentId == null) {
-                    onCompleted()
-                    return@withLock
-                }
-                if (removed.isEmpty()) {
-                    onCompleted()
-                    return@withLock
-                }
-                val added = removed.flatMap { original ->
-                    val stroke = original as? StrokeElement
-                    if (stroke == null) {
-                        emptyList()
-                    } else {
-                        piecesByOriginalId[stroke.id].orEmpty()
-                            .filter { it.size >= MIN_PIECE_SAMPLES }
-                            .map { pieceSamples ->
-                                val id = nextElementId.incrementAndGet()
-                                StrokeElement(
-                                    id = ElementId(id),
-                                    pageId = stroke.pageId,
-                                    orderKey = id,
-                                    style = stroke.style,
-                                    samples = pieceSamples,
-                                )
+            try {
+                writeMutex.withLock {
+                    val snapshot = mutableState.value
+                    val id = snapshot.documentId ?: return@withLock
+                    val removed = mutableListOf<StrokeElement>()
+                    val added = mutableListOf<StrokeElement>()
+                    withContext(Dispatchers.Default) {
+                        for ((pageId, path) in paths) {
+                            val source = if (pageId == snapshot.pageId) snapshot.elements
+                                else snapshot.pages.find { it.page.id == pageId }?.elements ?: continue
+                            val eraser = PixelEraser(path, snapshot.pageSize)
+                            for (element in source) {
+                                if (element !is StrokeElement) continue
+                                val result = try {
+                                    eraser.apply(element)
+                                } catch (_: IllegalArgumentException) {
+                                    // 与画布相同，跳过无法重建的旧笔迹。
+                                    continue
+                                }
+                                if (result === element) continue
+                                removed += element
+                                if (result != null) added += result.copy(id = ElementId(nextElementId.incrementAndGet()))
                             }
-                            .filter { it.hasVisibleInk(snapshot.pageSize) }
+                        }
                     }
+                    if (removed.isNotEmpty()) commit(DocumentCommand.ReplaceElements(id, removed, added), true)
                 }
-                if (commit(
-                        DocumentCommand.ReplaceElements(documentId, removed, added),
-                        recordHistory = true,
-                    )
-                ) {
-                    discardDocumentIfCanvasIsEmpty(documentId)
-                }
+            } finally {
                 onCompleted()
             }
         }
