@@ -18,8 +18,8 @@ android {
 
     defaultConfig {
         applicationId = "com.xsgovo.handwrite"
-        versionCode = 2
-        versionName = "1.0.2"
+        versionCode = 3
+        versionName = "2027.01.01"
     }
 
     if (keystoreProperties.isNotEmpty()) {
@@ -34,6 +34,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             if (keystoreProperties.isNotEmpty()) {
                 signingConfig = signingConfigs.getByName("release")
@@ -43,15 +46,11 @@ android {
 }
 
 dependencies {
-    implementation(project(":core:data"))
-    implementation(project(":core:document"))
-    implementation(project(":core:model"))
-    implementation(project(":core:rendering"))
-    implementation(project(":core:designsystem"))
-    implementation(project(":feature:editor"))
-    implementation(project(":feature:library"))
-    implementation(project(":feature:settings"))
-    implementation(project(":feature:export"))
+    implementation(project(":data"))
+    implementation(project(":document"))
+    implementation(project(":rendering"))
+    implementation(project(":designsystem"))
+    implementation(project(":editor"))
     implementation(platform(libs.androidx.compose.bom))
 
     implementation(libs.androidx.core.ktx)
@@ -62,5 +61,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 
-    implementation(libs.androidx.compose.ui)
+    implementation(libs.bundles.compose)
+    implementation(libs.androidx.work.runtime.ktx)
 }
