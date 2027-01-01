@@ -18,8 +18,8 @@ android {
 
     defaultConfig {
         applicationId = "com.xsgovo.handwrite"
-        versionCode = 2
-        versionName = "1.0.2"
+        versionCode = 3
+        versionName = "2027.01.01"
     }
 
     if (keystoreProperties.isNotEmpty()) {
