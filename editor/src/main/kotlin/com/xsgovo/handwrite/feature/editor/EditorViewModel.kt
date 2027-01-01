@@ -63,6 +63,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+private const val NEW_DOCUMENT_TITLE = "新文档"
+private const val PENDING_TITLE_KEY = "pendingDocumentTitle"
+
 enum class EditorTool {
     PEN,
     ERASER,
@@ -105,8 +108,7 @@ data class EditorUiState(
     val layout: NoteLayout = NoteLayout.HORIZONTAL,
     val pages: List<PageContent> = emptyList(),
     val pendingAddBackground: PageBackground = PageBackground.Solid(),
-    // 未物化临时会话的占位名：物化后即被文档名覆盖，属会话状态而非界面文案，不本地化。
-    val documentName: String = "新文档",
+    val documentName: String = NEW_DOCUMENT_TITLE,
     val pageSize: LogicalSize = PageTemplate.LEGACY_PORTRAIT.size,
     val background: PageBackground = PageBackground.Solid(),
     val backgroundResource: StoredResource? = null,
@@ -154,7 +156,9 @@ class EditorViewModel @Inject constructor(
     private val backgroundResources: BackgroundResourceRepository,
     private val clock: EpochClock,
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(EditorUiState())
+    private val mutableState = MutableStateFlow(
+        EditorUiState(documentName = savedState.get<String>(PENDING_TITLE_KEY) ?: NEW_DOCUMENT_TITLE),
+    )
     val state: StateFlow<EditorUiState> = mutableState
 
     private val effectsChannel = Channel<EditorUiEffect>(Channel.BUFFERED)
@@ -212,6 +216,23 @@ class EditorViewModel @Inject constructor(
         history.clear()
         updateHistoryState()
         observeDocument(DocumentId(id))
+    }
+
+    fun renameDocument(name: DisplayName) {
+        viewModelScope.launch {
+            writeMutex.withLock {
+                val current = mutableState.value
+                if (current.documentName == name.value) return@withLock
+                val id = current.documentId ?: openedDocumentId
+                if (id == null) {
+                    savedState[PENDING_TITLE_KEY] = name.value
+                    mutableState.update { it.copy(documentName = name.value) }
+                } else {
+                    val result = documents.renameDocument(id, name)
+                    if (result is DomainResult.Failure) showWriteFailure(result.error)
+                }
+            }
+        }
     }
 
     fun setLayout(layout: NoteLayout) {
@@ -722,9 +743,9 @@ class EditorViewModel @Inject constructor(
 
         mutableState.update { it.copy(isSaving = true) }
         // 默认文档名是落库数据：创建后不再随界面语言变化，因此不用字符串资源。
-        val name = when (
-            val result = DisplayName.create("手写笔记 ${NAME_FORMAT.format(Instant.ofEpochMilli(clock.nowMillis()))}")
-        ) {
+        val title = savedState.get<String>(PENDING_TITLE_KEY)
+            ?: "手写笔记 ${NAME_FORMAT.format(Instant.ofEpochMilli(clock.nowMillis()))}"
+        val name = when (val result = DisplayName.create(title)) {
             is NameResult.Valid -> result.name
             is NameResult.Invalid -> error("Generated document name is invalid: ${result.problem}")
         }
@@ -736,6 +757,7 @@ class EditorViewModel @Inject constructor(
                 val document = documents.observeDocument(created.value).filterNotNull().first()
                 openedDocumentId = created.value
                 savedState["createdDocumentId"] = created.value.value
+                savedState.remove<String>(PENDING_TITLE_KEY)
                 mutableState.update {
                     it.copy(
                         documentId = created.value,
@@ -882,7 +904,7 @@ class EditorViewModel @Inject constructor(
                             surface = null,
                             canvasSession = current.canvasSession + 1,
                             pages = emptyList(),
-                            documentName = "新文档",
+                            documentName = NEW_DOCUMENT_TITLE,
                             elements = emptyList(),
                             backgroundResource = null,
                             canUndo = false,

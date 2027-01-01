@@ -1,6 +1,12 @@
 <resources>
     <!-- 工具栏 -->
     <string name="editor_tool_library">文档库</string>
+    <string name="editor_rename">重命名笔记</string>
+    <string name="editor_document_name">笔记名称</string>
+    <string name="editor_name_blank">请输入名称</string>
+    <string name="editor_name_too_long">名称不能超过 %1$d 个字符</string>
+    <string name="editor_name_invalid">名称不能包含斜杠、反斜杠或控制字符</string>
+    <string name="editor_save">保存</string>
     <string name="editor_note_options">笔记选项</string>
     <string name="editor_enter_full_screen">全屏</string>
     <string name="editor_exit_full_screen">退出全屏</string>

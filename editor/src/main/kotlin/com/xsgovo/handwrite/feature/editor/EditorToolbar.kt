@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.xsgovo.handwrite.core.designsystem.icons.CuteFlatIconButton
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcon
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcons
+import com.xsgovo.handwrite.core.model.DisplayName
 import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
 import com.xsgovo.handwrite.core.model.PatternType
@@ -82,6 +83,9 @@ internal fun brushWidthIconSizeDp(widthStep: Int): Float =
 fun EditorToolbar(
     state: EditorUiState,
     containerColor: Color,
+    renaming: Boolean,
+    onRename: () -> Unit,
+    onFinishRename: (DisplayName?) -> Unit,
     fullScreen: Boolean,
     onToggleFullScreen: () -> Unit,
     temporaryEraserActive: Boolean,
@@ -223,6 +227,9 @@ fun EditorToolbar(
             if (!fullScreen) {
                 NoteToolbar(
                     state = state,
+                    renaming = renaming,
+                    onRename = onRename,
+                    onFinishRename = onFinishRename,
                     blankTail = blankTail,
                     onLibrary = onLibrary,
                     onOpenPages = onOpenPages,
@@ -236,7 +243,7 @@ fun EditorToolbar(
                 HorizontalDivider(color = dividerColor)
             }
             Row(
-                modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp).clearTitleFocusOnPress(renaming).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -285,6 +292,9 @@ fun EditorToolbar(
 @Composable
 private fun NoteToolbar(
     state: EditorUiState,
+    renaming: Boolean,
+    onRename: () -> Unit,
+    onFinishRename: (DisplayName?) -> Unit,
     blankTail: Boolean,
     onLibrary: () -> Unit,
     onOpenPages: () -> Unit,
@@ -302,6 +312,10 @@ private fun NoteToolbar(
         modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (renaming) {
+            NoteTitleEditor(state.documentName, onFinishRename)
+            return@Row
+        }
         CuteFlatIconButton(
             onClick = onLibrary,
             icon = HandwriteIcons.ArrowBack,
@@ -313,6 +327,7 @@ private fun NoteToolbar(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = stringResource(R.string.editor_rename), onClick = onRename)
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,

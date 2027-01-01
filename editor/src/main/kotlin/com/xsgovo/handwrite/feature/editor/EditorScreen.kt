@@ -71,6 +71,7 @@ fun EditorRoute(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var confirmDeletePage by remember { mutableStateOf(false) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
     var pagesPanelOpen by remember { mutableStateOf(false) }
     var fullScreen by rememberSaveable(documentId, folderId) { mutableStateOf(false) }
     var temporaryEraserActive by remember { mutableStateOf(false) }
@@ -165,6 +166,12 @@ fun EditorRoute(
         EditorToolbar(
             state = state,
             containerColor = toolbarContainerColor,
+            renaming = renaming,
+            onRename = { renaming = true },
+            onFinishRename = { name ->
+                renaming = false
+                if (name != null) viewModel.renameDocument(name)
+            },
             fullScreen = fullScreen,
             onToggleFullScreen = { fullScreen = !fullScreen },
             temporaryEraserActive = temporaryEraserActive,
@@ -302,7 +309,7 @@ fun EditorRoute(
             Box(Modifier.fillMaxWidth().zIndex(1f)) {
                 HandwriteToolbarTheme(dark = darkToolbar, content = toolbarContent)
             }
-            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().clearTitleFocusOnPress(renaming)) {
                 movableCanvas(state)
             }
         }
