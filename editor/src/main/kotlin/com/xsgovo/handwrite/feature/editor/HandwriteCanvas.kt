@@ -205,6 +205,17 @@ internal fun HandwriteCanvas(
     val gapPx = with(density) { NEIGHBOR_PAGE_GAP_DP.dp.toPx() }
     var scroll by remember(canvasSession, layout) { mutableStateOf<Double?>(null) }
     var flingJob by remember(canvasSession, layout) { mutableStateOf<Job?>(null) }
+    var scrollbarVisible by remember(canvasSession, layout) { mutableStateOf(false) }
+    var scrollDragging by remember(canvasSession, layout, tool, eraserMode, eraserSize, inputMode, sideButtonAction) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(scrollbarVisible, scrollDragging, flingJob) {
+        if (scrollbarVisible && !scrollDragging) {
+            flingJob?.join()
+            delay(SCROLLBAR_HIDE_DELAY_MILLIS)
+            scrollbarVisible = false
+        }
+    }
     val decay = rememberSplineBasedDecay<Float>()
     DisposableEffect(canvasSession, layout, zoomLocked, zoomPercent, canvasSize) {
         onDispose { flingJob?.cancel() }
@@ -221,7 +232,7 @@ internal fun HandwriteCanvas(
         SideEffect { scroll = viewport.position }
     }
     val scrollbar = viewport.scrollbar(canvasSize, density)
-    val currentScrollbar by rememberUpdatedState(scrollbar)
+    val currentScrollbar by rememberUpdatedState(scrollbar.takeIf { scrollbarVisible })
     val context = LocalContext.current
     val flingConfig = remember(context) { ViewConfiguration.get(context) }
     val blankTail = infinite && pageCount > 0 && viewport.first.index >= pageCount
@@ -373,7 +384,11 @@ internal fun HandwriteCanvas(
     // 放大时先平移到边缘，剩余位移沿翻页轴拖动整页。待添加页没有平移空间。
     fun applyPanDeltaWithPageDrag(delta: Offset) {
         if (infinite) {
-            if (delta.y != 0f) scrollBy(delta.y)
+            if (delta.y != 0f) {
+                scrollDragging = true
+                scrollbarVisible = true
+                scrollBy(delta.y)
+            }
             applyPanDelta(Offset(delta.x, 0f))
             return
         }
@@ -443,6 +458,7 @@ internal fun HandwriteCanvas(
                             change.position.x >= size.width - 20.dp.toPx() &&
                                 change.position.y in it.thumb.top..it.thumb.bottom
                         }
+                        if (thumbDrag != null) scrollDragging = true
                     }
                     val bar = thumbDrag
                     if (bar != null) {
@@ -634,6 +650,7 @@ internal fun HandwriteCanvas(
                 }
             } while (event.changes.any { it.pressed })
 
+            scrollDragging = false
             if (tracker != null && canFling && !currentZoomLocked &&
                 releaseTime - lastMotionTime < FLING_PAUSE_MILLIS
             ) {
@@ -988,11 +1005,17 @@ internal fun HandwriteCanvas(
             val thumb = scrollbar.thumb
             val color = MaterialTheme.colorScheme.onSurface
             val outline = MaterialTheme.colorScheme.surface
-            Canvas(Modifier.fillMaxSize()) {
-                val start = Offset(thumb.center.x, thumb.top + thumb.width / 2)
-                val end = Offset(thumb.center.x, thumb.bottom - thumb.width / 2)
-                drawLine(outline.copy(alpha = 0.7f), start, end, thumb.width + 2.dp.toPx(), StrokeCap.Round)
-                drawLine(color.copy(alpha = 0.55f), start, end, thumb.width, StrokeCap.Round)
+            AnimatedVisibility(
+                visible = scrollbarVisible,
+                enter = fadeIn(tween(80)),
+                exit = fadeOut(tween(180)),
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val start = Offset(thumb.center.x, thumb.top + thumb.width / 2)
+                    val end = Offset(thumb.center.x, thumb.bottom - thumb.width / 2)
+                    drawLine(outline.copy(alpha = 0.7f), start, end, thumb.width + 2.dp.toPx(), StrokeCap.Round)
+                    drawLine(color.copy(alpha = 0.55f), start, end, thumb.width, StrokeCap.Round)
+                }
             }
         }
         ZoomControlsOverlay(
@@ -1145,6 +1168,7 @@ internal fun DrawScope.drawPaperLayer(
 private const val FLING_PAUSE_MILLIS = 80L
 private const val ZOOM_BUTTON_STEP = 25
 private const val ZOOM_CONTROLS_HIDE_DELAY_MILLIS = 1_800L
+private const val SCROLLBAR_HIDE_DELAY_MILLIS = 1_000L
 private const val PAGE_INDICATOR_HIDE_DELAY_MILLIS = 1_800L
 
 // 双指手势模式：判定锁定前平移与缩放都不生效，锁定后互斥到手势结束。
