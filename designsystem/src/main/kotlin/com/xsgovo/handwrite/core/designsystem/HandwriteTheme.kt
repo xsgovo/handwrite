@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -120,8 +121,7 @@ private val DarkElevatedCardBackground = Color(0xFF25252A)
 private val LightElevatedCardBorder = Color(0xFFDFE2E8)
 private val DarkElevatedCardBorder = Color(0xFF393A42)
 
-// 编辑器专用视觉色彩：工具栏始终保持纯白/纯黑，画布桌面保持灰白/灰黑，
-// 使书写纸面成为绝对视觉焦点，不被系统或主题色彩干扰。
+// 工具栏默认使用纯白或纯黑，全屏时由编辑器按纸张底色覆盖。
 data class HandwriteColors(
     val canvasDesk: Color,
     val toolbarBackground: Color,
@@ -136,6 +136,17 @@ val LocalHandwriteColors = staticCompositionLocalOf {
         elevatedCardBackground = LightElevatedCardBackground,
         elevatedCardBorder = LightElevatedCardBorder,
     )
+}
+
+@Composable
+fun HandwriteToolbarTheme(dark: Boolean, content: @Composable () -> Unit) {
+    val current = MaterialTheme.colorScheme
+    val scheme = when {
+        dark == (current.surface.luminance() < 0.5f) -> current
+        dark -> DarkColors
+        else -> LightColors
+    }
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 @Composable

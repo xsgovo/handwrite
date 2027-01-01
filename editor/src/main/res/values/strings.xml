@@ -1,7 +1,9 @@
 <resources>
     <!-- 工具栏 -->
     <string name="editor_tool_library">文档库</string>
-    <string name="editor_tool_share_or_export">分享或导出</string>
+    <string name="editor_note_options">笔记选项</string>
+    <string name="editor_enter_full_screen">全屏</string>
+    <string name="editor_exit_full_screen">退出全屏</string>
     <string name="editor_share_current_page_image">分享当前页面图片</string>
     <string name="editor_export_document">导出文档</string>
     <string name="editor_tool_page_manager">页面管理</string>
@@ -26,6 +28,7 @@
     <string name="editor_eraser_size_pixel_hint">像素模式生效</string>
     <string name="editor_eraser_size_preset_description">选择 %1$d 橡皮大小</string>
     <string name="editor_brush_width">笔画粗细</string>
+    <string name="editor_saved_widths">常用笔宽</string>
     <string name="editor_brush_width_value">%1$d</string>
     <string name="editor_brush_width_preset_description">选择 %1$d 档笔宽</string>
     <string name="editor_zoom_lock">锁定画布</string>
@@ -42,7 +45,7 @@
     <string name="editor_add_page">添加页面</string>
     <string name="editor_delete_current_page">删除本页</string>
     <string name="editor_settings">设置</string>
-    <string name="editor_brush_width_content_description">%1$d档笔宽</string>
+    <string name="editor_brush_width_content_description">笔画粗细，当前 %1$d 档</string>
     <string name="editor_back_to_background_options">返回背景选项</string>
     <string name="editor_selected">已选中</string>
     <string name="editor_background_swatch_content_description">%1$s 背景</string>

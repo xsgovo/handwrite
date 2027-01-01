@@ -131,6 +131,66 @@ object HandwriteIcons {
         }
     }
 
+    val FullScreen: ImageVector by lazy {
+        flatIcon("Handwrite.FullScreen") {
+            path(
+                stroke = InkColor, strokeLineWidth = STROKE_WIDTH,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(9f, 4f)
+                lineTo(4f, 4f)
+                lineTo(4f, 9f)
+                moveTo(15f, 4f)
+                lineTo(20f, 4f)
+                lineTo(20f, 9f)
+                moveTo(4f, 15f)
+                lineTo(4f, 20f)
+                lineTo(9f, 20f)
+                moveTo(15f, 20f)
+                lineTo(20f, 20f)
+                lineTo(20f, 15f)
+            }
+        }
+    }
+
+    val ExitFullScreen: ImageVector by lazy {
+        flatIcon("Handwrite.ExitFullScreen") {
+            path(
+                stroke = InkColor, strokeLineWidth = STROKE_WIDTH,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 9f)
+                lineTo(9f, 9f)
+                lineTo(9f, 4f)
+                moveTo(15f, 4f)
+                lineTo(15f, 9f)
+                lineTo(20f, 9f)
+                moveTo(4f, 15f)
+                lineTo(9f, 15f)
+                lineTo(9f, 20f)
+                moveTo(15f, 20f)
+                lineTo(15f, 15f)
+                lineTo(20f, 15f)
+            }
+        }
+    }
+
+    val PageOptions: ImageVector by lazy {
+        flatIcon("Handwrite.PageOptions") {
+            path(
+                stroke = InkColor, strokeLineWidth = STROKE_WIDTH,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                addRoundedRect(4f, 3f, 20f, 21f, 3f)
+            }
+            path(fill = InkColor) {
+                addCircle(8f, 12f, 1.2f)
+                addCircle(12f, 12f, 1.2f)
+                addCircle(16f, 12f, 1.2f)
+            }
+        }
+    }
+
     val Settings: ImageVector by lazy {
         flatIcon("Handwrite.Settings") {
             // 可爱圆润八瓣花形齿轮外框 + 扁平柔填

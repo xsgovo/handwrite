@@ -30,11 +30,12 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.xsgovo.handwrite.core.designsystem.HandwriteToolbarTheme
 import com.xsgovo.handwrite.core.designsystem.LocalHandwriteColors
 import com.xsgovo.handwrite.core.document.ResourceInput
 import com.xsgovo.handwrite.core.model.BackBehavior
@@ -70,6 +72,7 @@ fun EditorRoute(
     val scope = rememberCoroutineScope()
     var confirmDeletePage by remember { mutableStateOf(false) }
     var pagesPanelOpen by remember { mutableStateOf(false) }
+    var fullScreen by rememberSaveable(documentId, folderId) { mutableStateOf(false) }
     var temporaryEraserActive by remember { mutableStateOf(false) }
     var isSharing by remember { mutableStateOf(false) }
     var blankTail by remember { mutableStateOf(false) }
@@ -107,13 +110,24 @@ fun EditorRoute(
         )
     }
 
-    // 状态栏与纯白/纯黑顶部工具栏底色保持一致。
-    val toolbarContainerColor = LocalHandwriteColors.current.toolbarBackground
+    val colors = LocalHandwriteColors.current
+    val toolbarContainerColor = if (fullScreen) {
+        val paper = when {
+            state.onPendingAddPage -> state.pendingAddBackground
+            blankTail -> state.continuationBackground
+            else -> state.background
+        }
+        val transparentFill = MaterialTheme.colorScheme.surface.copy(alpha = TRANSPARENT_PAGE_FILL_ALPHA)
+        paper.baseColor(transparentFill).compositeOver(colors.canvasDesk)
+    } else {
+        colors.toolbarBackground
+    }
+    val darkToolbar = toolbarContainerColor.luminance() < 0.5f
     DisposableEffect(toolbarContainerColor) {
         val activity = context.findComponentActivity()
         if (activity != null) {
             val barArgb = toolbarContainerColor.toArgb()
-            val style = if (toolbarContainerColor.luminance() < 0.5f) {
+            val style = if (darkToolbar) {
                 SystemBarStyle.dark(barArgb)
             } else {
                 SystemBarStyle.light(barArgb, barArgb)
@@ -137,7 +151,11 @@ fun EditorRoute(
         // 系统返回会终结画布的指针事件流，临时橡皮的侧键释放事件可能不再送达；
         // 导航前复位，避免返回过渡期间工具栏停在橡皮高亮上。
         temporaryEraserActive = false
-        if (state.backBehavior == BackBehavior.OPEN_LIBRARY) onLibrary() else onExitApplication()
+        when {
+            fullScreen -> fullScreen = false
+            state.backBehavior == BackBehavior.OPEN_LIBRARY -> onLibrary()
+            else -> onExitApplication()
+        }
     }
     // 面板的返回处理注册在导航返回之后，打开面板时优先关闭面板。
     BackHandler(enabled = pagesPanelOpen) { pagesPanelOpen = false }
@@ -146,6 +164,9 @@ fun EditorRoute(
     val toolbarContent: @Composable () -> Unit = {
         EditorToolbar(
             state = state,
+            containerColor = toolbarContainerColor,
+            fullScreen = fullScreen,
+            onToggleFullScreen = { fullScreen = !fullScreen },
             temporaryEraserActive = temporaryEraserActive,
             onLibrary = onLibrary,
             onSettings = onSettings,
@@ -279,7 +300,7 @@ fun EditorRoute(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().zIndex(1f)) {
-                toolbarContent()
+                HandwriteToolbarTheme(dark = darkToolbar, content = toolbarContent)
             }
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 movableCanvas(state)

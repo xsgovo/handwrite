@@ -49,6 +49,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xsgovo.handwrite.core.designsystem.HandwriteTheme
+import com.xsgovo.handwrite.core.designsystem.icons.CuteBrushDotButton
 import com.xsgovo.handwrite.core.designsystem.icons.CuteFlatSlider
 import com.xsgovo.handwrite.core.designsystem.icons.CuteIconBadge
 import com.xsgovo.handwrite.core.designsystem.icons.CuteValuePill
@@ -63,6 +64,9 @@ private val ERASER_SIZE_QUICK_PRESETS = listOf(300, 600, 1500, 3000, 5000)
 internal fun BrushWidthDropdownMenu(
     expanded: Boolean,
     widthStep: Float,
+    widthSteps: List<Int>,
+    activeWidthSlot: Int,
+    onWidthSlot: (Int) -> Unit,
     activeColorArgb: Int,
     onPendingWidthChange: (Float) -> Unit,
     onCommitWidth: (Int) -> Unit,
@@ -80,6 +84,28 @@ internal fun BrushWidthDropdownMenu(
             onPendingWidthChange = onPendingWidthChange,
             onCommitWidth = onCommitWidth,
         )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.editor_saved_widths),
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f),
+            )
+            widthSteps.forEachIndexed { index, savedStep ->
+                val selected = index == activeWidthSlot
+                val step = if (selected) widthStep.roundToInt() else savedStep
+                CuteBrushDotButton(
+                    dotSize = brushWidthIconSizeDp(step).dp,
+                    selected = selected,
+                    contentDescription = stringResource(R.string.editor_brush_width_preset_description, step),
+                    onClick = { onWidthSlot(index) },
+                )
+            }
+        }
     }
 }
 

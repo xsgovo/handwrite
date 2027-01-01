@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,10 +44,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.xsgovo.handwrite.core.designsystem.LocalHandwriteColors
-import com.xsgovo.handwrite.core.designsystem.icons.CuteBrushDotButton
 import com.xsgovo.handwrite.core.designsystem.icons.CuteFlatIconButton
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcon
 import com.xsgovo.handwrite.core.designsystem.icons.HandwriteIcons
@@ -82,6 +81,9 @@ internal fun brushWidthIconSizeDp(widthStep: Int): Float =
 @Composable
 fun EditorToolbar(
     state: EditorUiState,
+    containerColor: Color,
+    fullScreen: Boolean,
+    onToggleFullScreen: () -> Unit,
     temporaryEraserActive: Boolean,
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
@@ -110,17 +112,11 @@ fun EditorToolbar(
     onInsertImage: () -> Unit,
     onImportPdf: () -> Unit,
 ) {
-    val primaryScrollState = rememberScrollState()
-    var menuExpanded by remember { mutableStateOf(false) }
-    var backgroundPanelOpen by remember { mutableStateOf(false) }
-    var layoutPanelOpen by remember { mutableStateOf(false) }
     var widthPanelExpanded by remember { mutableStateOf(false) }
-    var widthPanelSlot by remember { mutableStateOf<Int?>(null) }
-    var pendingWidthStep by remember { mutableStateOf(state.widthStep.toFloat()) }
+    var pendingWidthStep by remember { mutableFloatStateOf(state.widthStep.toFloat()) }
     val pickerOpenState = remember { mutableStateOf(false) }
-    var shareExportMenuExpanded by remember { mutableStateOf(false) }
     var eraserMenuExpanded by remember { mutableStateOf(false) }
-    var pendingEraserSize by remember { mutableStateOf(state.eraserSize.toFloat()) }
+    var pendingEraserSize by remember { mutableFloatStateOf(state.eraserSize.toFloat()) }
     LaunchedEffect(eraserMenuExpanded) {
         if (eraserMenuExpanded) pendingEraserSize = state.eraserSize.toFloat()
     }
@@ -129,53 +125,12 @@ fun EditorToolbar(
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
     val primaryTools: @Composable () -> Unit = {
-        CuteFlatIconButton(
-            onClick = onLibrary,
-            icon = HandwriteIcons.FolderOpen,
-            contentDescription = stringResource(R.string.editor_tool_library),
-        )
-        Box {
-            CuteFlatIconButton(
-                onClick = { shareExportMenuExpanded = true },
-                icon = HandwriteIcons.Share,
-                contentDescription = stringResource(R.string.editor_tool_share_or_export),
-            )
-            DropdownMenu(
-                expanded = shareExportMenuExpanded,
-                onDismissRequest = { shareExportMenuExpanded = false },
-                shape = RoundedCornerShape(20.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.editor_share_current_page_image)) },
-                    leadingIcon = {
-                        if (isSharing) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            HandwriteIcon(HandwriteIcons.Share, contentDescription = null)
-                        }
-                    },
-                    enabled = !isSharing && !blankTail,
-                    onClick = {
-                        shareExportMenuExpanded = false
-                        onShare()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.editor_export_document)) },
-                    leadingIcon = { HandwriteIcon(HandwriteIcons.Download, contentDescription = null) },
-                    enabled = state.documentId != null,
-                    onClick = {
-                        shareExportMenuExpanded = false
-                        onExport()
-                    },
-                )
-            }
-        }
-        CuteFlatIconButton(
-            onClick = onOpenPages,
-            icon = HandwriteIcons.PageManager,
-            contentDescription = stringResource(R.string.editor_tool_page_manager),
+        ToolButton(
+            tool = EditorTool.POINTER,
+            selectedTool = selectedTool,
+            onTool = onTool,
+            icon = HandwriteIcons.Pointer,
+            description = stringResource(R.string.editor_tool_pointer),
         )
         ToolButton(
             tool = EditorTool.PEN,
@@ -212,13 +167,6 @@ fun EditorToolbar(
             )
         }
         ToolButton(
-            tool = EditorTool.POINTER,
-            selectedTool = selectedTool,
-            onTool = onTool,
-            icon = HandwriteIcons.Pointer,
-            description = stringResource(R.string.editor_tool_pointer),
-        )
-        ToolButton(
             tool = EditorTool.LASSO,
             selectedTool = selectedTool,
             onTool = onTool,
@@ -239,37 +187,25 @@ fun EditorToolbar(
                 onCandidateDelete = onCandidateDelete,
             )
         }
-        state.widthSteps.forEachIndexed { index, step ->
-            Box {
-                val panelIsOpen = widthPanelExpanded && widthPanelSlot == index
-                val displayedStep = if (panelIsOpen) pendingWidthStep.roundToInt() else step
-                BrushWidthPresetButton(
-                    step = displayedStep,
-                    selected = state.activeWidthSlot == index,
-                    onClick = {
-                        if (state.activeWidthSlot == index) {
-                            pendingWidthStep = state.widthSteps[index].toFloat()
-                            widthPanelSlot = index
-                            widthPanelExpanded = true
-                        } else {
-                            widthPanelSlot = null
-                            widthPanelExpanded = false
-                            onWidthSlot(index)
-                        }
-                    },
-                )
-                BrushWidthDropdownMenu(
-                    expanded = panelIsOpen,
-                    widthStep = pendingWidthStep,
-                    activeColorArgb = state.activeColor,
-                    onPendingWidthChange = { pendingWidthStep = it },
-                    onCommitWidth = onWidth,
-                    onDismiss = {
-                        widthPanelSlot = null
-                        widthPanelExpanded = false
-                    },
-                )
+        Box {
+            BrushWidthButton(if (widthPanelExpanded) pendingWidthStep.roundToInt() else state.widthStep) {
+                pendingWidthStep = state.widthStep.toFloat()
+                widthPanelExpanded = true
             }
+            BrushWidthDropdownMenu(
+                expanded = widthPanelExpanded,
+                widthStep = pendingWidthStep,
+                widthSteps = state.widthSteps,
+                activeWidthSlot = state.activeWidthSlot,
+                onWidthSlot = { index ->
+                    pendingWidthStep = state.widthSteps[index].toFloat()
+                    onWidthSlot(index)
+                },
+                activeColorArgb = state.activeColor,
+                onPendingWidthChange = { pendingWidthStep = it },
+                onCommitWidth = onWidth,
+                onDismiss = { widthPanelExpanded = false },
+            )
         }
         CuteFlatIconButton(
             onClick = { onZoomLock(!state.zoomLocked) },
@@ -279,30 +215,136 @@ fun EditorToolbar(
         )
     }
 
-    val pinnedActions: @Composable () -> Unit = {
+    Surface(
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding()) {
+            if (!fullScreen) {
+                NoteToolbar(
+                    state = state,
+                    blankTail = blankTail,
+                    onLibrary = onLibrary,
+                    onOpenPages = onOpenPages,
+                    onAddPage = onAddPage,
+                    onEnterFullScreen = onToggleFullScreen,
+                    onLayout = onLayout,
+                    onImportPdf = onImportPdf,
+                    onExport = onExport,
+                    onSettings = onSettings,
+                )
+                HorizontalDivider(color = dividerColor)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    primaryTools()
+                }
+                Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(26.dp).background(dividerColor))
+                CuteFlatIconButton(
+                    onClick = onUndo,
+                    enabled = state.canUndo,
+                    icon = HandwriteIcons.Undo,
+                    contentDescription = stringResource(R.string.editor_undo),
+                )
+                CuteFlatIconButton(
+                    onClick = onRedo,
+                    enabled = state.canRedo,
+                    icon = HandwriteIcons.Redo,
+                    contentDescription = stringResource(R.string.editor_redo),
+                )
+                if (fullScreen) {
+                    CuteFlatIconButton(
+                        onClick = onToggleFullScreen,
+                        icon = HandwriteIcons.ExitFullScreen,
+                        contentDescription = stringResource(R.string.editor_exit_full_screen),
+                    )
+                }
+                PageOptions(
+                    state = state,
+                    blankTail = blankTail,
+                    isSharing = isSharing,
+                    onBackground = onBackground,
+                    onInsertImage = onInsertImage,
+                    onShare = onShare,
+                    onDeletePage = onDeletePage,
+                )
+            }
+            HorizontalDivider(color = dividerColor)
+        }
+    }
+}
+
+@Composable
+private fun NoteToolbar(
+    state: EditorUiState,
+    blankTail: Boolean,
+    onLibrary: () -> Unit,
+    onOpenPages: () -> Unit,
+    onAddPage: () -> Unit,
+    onEnterFullScreen: () -> Unit,
+    onLayout: (NoteLayout) -> Unit,
+    onImportPdf: () -> Unit,
+    onExport: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var layoutPanelOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         CuteFlatIconButton(
-            onClick = onUndo,
-            enabled = state.canUndo,
-            icon = HandwriteIcons.Undo,
-            contentDescription = stringResource(R.string.editor_undo),
+            onClick = onLibrary,
+            icon = HandwriteIcons.ArrowBack,
+            contentDescription = stringResource(R.string.editor_tool_library),
+        )
+        Box(Modifier.weight(1f)) {
+            Text(
+                text = state.documentName,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        CuteFlatIconButton(
+            onClick = onOpenPages,
+            icon = HandwriteIcons.PageManager,
+            contentDescription = stringResource(R.string.editor_tool_page_manager),
         )
         CuteFlatIconButton(
-            onClick = onRedo,
-            enabled = state.canRedo,
-            icon = HandwriteIcons.Redo,
-            contentDescription = stringResource(R.string.editor_redo),
+            onClick = onAddPage,
+            icon = HandwriteIcons.Add,
+            contentDescription = stringResource(R.string.editor_add_page),
+        )
+        CuteFlatIconButton(
+            onClick = onEnterFullScreen,
+            icon = HandwriteIcons.FullScreen,
+            contentDescription = stringResource(R.string.editor_enter_full_screen),
         )
         Box {
             CuteFlatIconButton(
                 onClick = { menuExpanded = true },
                 icon = HandwriteIcons.MoreVert,
-                contentDescription = stringResource(R.string.editor_canvas_options),
+                contentDescription = stringResource(R.string.editor_note_options),
             )
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = {
                     menuExpanded = false
-                    backgroundPanelOpen = false
                     layoutPanelOpen = false
                 },
                 shape = RoundedCornerShape(22.dp),
@@ -313,7 +355,7 @@ fun EditorToolbar(
                         CuteFlatIconButton(
                             onClick = { layoutPanelOpen = false },
                             icon = HandwriteIcons.ArrowBack,
-                            contentDescription = stringResource(R.string.editor_canvas_options),
+                            contentDescription = stringResource(R.string.editor_note_options),
                         )
                         Text(stringResource(R.string.editor_note_layout), style = MaterialTheme.typography.titleMedium)
                     }
@@ -329,23 +371,11 @@ fun EditorToolbar(
                             onLayout(layout)
                         }
                     }
-                } else if (!backgroundPanelOpen) {
+                } else {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.editor_note_layout)) },
                         leadingIcon = { HandwriteIcon(HandwriteIcons.NoteDocument, contentDescription = null) },
                         onClick = { layoutPanelOpen = true },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_background)) },
-                        leadingIcon = { HandwriteIcon(HandwriteIcons.Background, contentDescription = null) },
-                        enabled = !blankTail,
-                        onClick = { backgroundPanelOpen = true },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_insert_image)) },
-                        leadingIcon = { HandwriteIcon(HandwriteIcons.AddImage, contentDescription = null) },
-                        enabled = !blankTail && !state.onPendingAddPage,
-                        onClick = { menuExpanded = false; onInsertImage() },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.editor_import_pdf)) },
@@ -353,17 +383,11 @@ fun EditorToolbar(
                         enabled = !blankTail && !state.onPendingAddPage,
                         onClick = { menuExpanded = false; onImportPdf() },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_add_page)) },
-                        leadingIcon = { HandwriteIcon(HandwriteIcons.AddPage, contentDescription = null) },
-                        onClick = { menuExpanded = false; onAddPage() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_delete_current_page)) },
-                        leadingIcon = { HandwriteIcon(HandwriteIcons.DeletePage, contentDescription = null) },
-                        onClick = { menuExpanded = false; onDeletePage() },
-                        enabled = !blankTail && state.pageCount > 1,
+                        text = { Text(stringResource(R.string.editor_export_document)) },
+                        leadingIcon = { HandwriteIcon(HandwriteIcons.Download, contentDescription = null) },
+                        enabled = state.documentId != null,
+                        onClick = { menuExpanded = false; onExport() },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     DropdownMenuItem(
@@ -371,59 +395,87 @@ fun EditorToolbar(
                         leadingIcon = { HandwriteIcon(HandwriteIcons.Settings, contentDescription = null) },
                         onClick = { menuExpanded = false; onSettings() },
                     )
-                } else {
-                    BackgroundMenuPanel(
-                        background = if (state.onPendingAddPage) state.pendingAddBackground else state.background,
-                        onSelect = {
-                            menuExpanded = false
-                            backgroundPanelOpen = false
-                            onBackground(it)
-                        },
-                        onBack = { backgroundPanelOpen = false },
-                    )
                 }
             }
         }
     }
+}
 
-    Surface(
-        color = LocalHandwriteColors.current.toolbarBackground,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .displayCutoutPadding()
-                    .height(64.dp)
-                    .padding(horizontal = 6.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(primaryScrollState),
-                ) {
-                    primaryTools()
-                }
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .width(1.dp)
-                        .height(26.dp)
-                        .background(dividerColor),
+@Composable
+private fun PageOptions(
+    state: EditorUiState,
+    blankTail: Boolean,
+    isSharing: Boolean,
+    onBackground: (PageBackground) -> Unit,
+    onInsertImage: () -> Unit,
+    onShare: () -> Unit,
+    onDeletePage: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var backgroundPanelOpen by remember { mutableStateOf(false) }
+    val currentPageAvailable = !blankTail && !state.onPendingAddPage
+
+    Box {
+        CuteFlatIconButton(
+            onClick = { menuExpanded = true },
+            icon = HandwriteIcons.PageOptions,
+            contentDescription = stringResource(R.string.editor_canvas_options),
+        )
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = {
+                menuExpanded = false
+                backgroundPanelOpen = false
+            },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ) {
+            if (backgroundPanelOpen) {
+                BackgroundMenuPanel(
+                    background = if (state.onPendingAddPage) state.pendingAddBackground else state.background,
+                    onSelect = {
+                        menuExpanded = false
+                        backgroundPanelOpen = false
+                        onBackground(it)
+                    },
+                    onBack = { backgroundPanelOpen = false },
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    pinnedActions()
-                }
+            } else {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.editor_background)) },
+                    leadingIcon = { HandwriteIcon(HandwriteIcons.Background, contentDescription = null) },
+                    enabled = !blankTail,
+                    onClick = { backgroundPanelOpen = true },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.editor_insert_image)) },
+                    leadingIcon = { HandwriteIcon(HandwriteIcons.AddImage, contentDescription = null) },
+                    enabled = currentPageAvailable,
+                    onClick = { menuExpanded = false; onInsertImage() },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.editor_share_current_page_image)) },
+                    leadingIcon = {
+                        if (isSharing) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            HandwriteIcon(HandwriteIcons.Share, contentDescription = null)
+                        }
+                    },
+                    enabled = currentPageAvailable && canStartShare(state.isSaving, isSharing),
+                    onClick = {
+                        menuExpanded = false
+                        onShare()
+                    },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.editor_delete_current_page)) },
+                    leadingIcon = { HandwriteIcon(HandwriteIcons.DeletePage, contentDescription = null) },
+                    enabled = currentPageAvailable && state.pageCount > 1,
+                    onClick = { menuExpanded = false; onDeletePage() },
+                )
             }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(dividerColor))
         }
     }
 }
@@ -475,28 +527,21 @@ private fun ColorSlotButton(
 }
 
 @Composable
-private fun BrushWidthPresetButton(
-    step: Int,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    CuteBrushDotButton(
-        dotSize = brushWidthIconSizeDp(step).dp,
-        selected = selected,
-        contentDescription = stringResource(R.string.editor_brush_width_content_description, step),
-        onClick = onClick,
-    )
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun BrushWidthPresetButtonPreview() {
-    MaterialTheme {
-        Row {
-            listOf(1, 50, 100).forEachIndexed { index, step ->
-                BrushWidthPresetButton(step = step, selected = index == 1, onClick = {})
-            }
-        }
+private fun BrushWidthButton(step: Int, onClick: () -> Unit) {
+    val description = stringResource(R.string.editor_brush_width_content_description, step)
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .size(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.width(26.dp).height((brushWidthIconSizeDp(step) / 2).dp)
+                .background(MaterialTheme.colorScheme.onSurfaceVariant, CircleShape),
+        )
     }
 }
 
