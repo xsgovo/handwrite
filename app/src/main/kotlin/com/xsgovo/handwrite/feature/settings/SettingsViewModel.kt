@@ -10,6 +10,7 @@ import com.xsgovo.handwrite.core.model.ImageFormat
 import com.xsgovo.handwrite.core.model.InputMode
 import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
+import com.xsgovo.handwrite.core.model.StartupTarget
 import com.xsgovo.handwrite.core.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -34,6 +35,7 @@ class SettingsViewModel @Inject constructor(
     fun setImageFormat(value: ImageFormat) = update { it.copy(imageFormat = value) }
     fun setCompressionQuality(value: CompressionQuality) = update { it.copy(compressionQuality = value) }
     fun setBackBehavior(value: BackBehavior) = update { it.copy(backBehavior = value) }
+    fun setStartupTarget(value: StartupTarget) = update { it.copy(startupTarget = value) }
     fun setSideButtonAction(value: SideButtonAction) = update { it.copy(sideButtonAction = value) }
     fun setPressureSensitivity(value: PressureSensitivity) = update { it.copy(pressureSensitivity = value) }
 

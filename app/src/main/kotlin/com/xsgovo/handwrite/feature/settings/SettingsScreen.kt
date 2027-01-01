@@ -53,6 +53,7 @@ import com.xsgovo.handwrite.core.model.InputMode
 import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
 import com.xsgovo.handwrite.core.model.ThemeMode
+import com.xsgovo.handwrite.core.model.StartupTarget
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,6 +159,14 @@ fun SettingsRoute(
                 }
 
                 SettingSection(stringResource(R.string.settings_section_navigation), HandwriteIcons.FolderOpen) {
+                    MenuRow(
+                        title = stringResource(R.string.settings_startup_target),
+                        selectedResId = startupLabel(settings.startupTarget),
+                        options = StartupTarget.entries,
+                        label = ::startupLabel,
+                        onSelect = viewModel::setStartupTarget,
+                    )
+                    SectionDivider()
                     ToggleRow(
                         title = stringResource(R.string.settings_back_opens_library),
                         subtitle = stringResource(R.string.settings_back_opens_library_subtitle),
@@ -263,6 +272,12 @@ private fun <T> MenuRow(
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable { expanded = true },
     )
+}
+
+private fun startupLabel(value: StartupTarget): Int = when (value) {
+    StartupTarget.LAST_DOCUMENT -> R.string.settings_startup_last_document
+    StartupTarget.LIBRARY -> R.string.settings_startup_library
+    StartupTarget.BLANK_CANVAS -> R.string.settings_startup_blank_canvas
 }
 
 private fun themeLabel(value: ThemeMode): Int = when (value) {

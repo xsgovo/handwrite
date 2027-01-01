@@ -4,8 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -13,6 +17,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.xsgovo.handwrite.core.designsystem.HandwriteTheme
 import com.xsgovo.handwrite.core.designsystem.HandwriteThemeMode
+import com.xsgovo.handwrite.core.model.StartupTarget
 import com.xsgovo.handwrite.core.model.ThemeMode
 import com.xsgovo.handwrite.feature.editor.EditorRoute
 import com.xsgovo.handwrite.feature.export.ExportRoute
@@ -23,14 +28,19 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlinx.serialization.Serializable
 
+private sealed interface StartDestination : java.io.Serializable
+
 @Serializable
 private data class EditorDestination(
     val sessionId: String,
     val documentId: Long? = null,
-)
+) : StartDestination
+
+private fun editorSession(documentId: Long? = null) =
+    EditorDestination(UUID.randomUUID().toString(), documentId)
 
 @Serializable
-private data object LibraryDestination
+private data object LibraryDestination : StartDestination
 
 @Serializable
 private data object SettingsDestination
@@ -55,45 +65,66 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val appViewModel: HandwriteAppViewModel = hiltViewModel()
-            val settings by appViewModel.settings.collectAsState()
+            val settingsState = appViewModel.settings.collectAsState()
+            val settings = settingsState.value ?: return@setContent
+            var initial by rememberSaveable { mutableStateOf<StartDestination?>(null) }
+            var welcome by rememberSaveable { mutableStateOf(!settings.hasCompletedOnboarding) }
+            val start = initial
+            if (start == null) {
+                // 启动选择只执行一次。先确定目的地，避免文档库参与恢复笔记的首帧和转场。
+                LaunchedEffect(Unit) {
+                    initial = when {
+                        welcome -> {
+                            appViewModel.completeOnboarding()
+                            LibraryDestination
+                        }
+                        settings.startupTarget == StartupTarget.BLANK_CANVAS -> editorSession()
+                        settings.startupTarget == StartupTarget.LAST_DOCUMENT ->
+                            appViewModel.lastDocument(settings)?.let { editorSession(it) }
+                                ?: LibraryDestination
+                        else -> LibraryDestination
+                    }
+                }
+                return@setContent
+            }
             val navController = rememberNavController()
+
+            fun openEditor(id: Long?) {
+                welcome = false
+                navController.navigate(editorSession(id))
+            }
 
             HandwriteTheme(themeMode = settings.themeMode.toHandwriteThemeMode(), dynamicColor = settings.dynamicColor) {
                 NavHost(
                     navController = navController,
-                    startDestination = EditorDestination(sessionId = UUID.randomUUID().toString()),
+                    startDestination = start,
                 ) {
                     composable<EditorDestination> { backStackEntry ->
                         val destination = backStackEntry.toRoute<EditorDestination>()
                         EditorRoute(
                             documentId = destination.documentId,
                             onLibrary = {
-                                navController.navigate(LibraryDestination) {
-                                    popUpTo<EditorDestination> { inclusive = true }
-                                    launchSingleTop = true
+                                if (navController.previousBackStackEntry != null) {
+                                    navController.popBackStack()
+                                } else {
+                                    navController.navigate(LibraryDestination) {
+                                        popUpTo<EditorDestination> { inclusive = true }
+                                        launchSingleTop = true
+                                    }
                                 }
                             },
                             onSettings = { navController.navigate(SettingsDestination) { launchSingleTop = true } },
                             onExport = { documentId ->
                                 navController.navigate(ExportDestination(documentId)) { launchSingleTop = true }
                             },
-                            onShare = { request -> pageImageSharer.share(request, settings) },
+                            onShare = { request -> pageImageSharer.share(request, settingsState.value ?: settings) },
                             onExitApplication = ::finishAndRemoveTask,
                         )
                     }
                     composable<LibraryDestination> {
                         LibraryRoute(
-                            onNewDocument = {
-                                navController.navigate(EditorDestination(sessionId = UUID.randomUUID().toString()))
-                            },
-                            onOpenDocument = { documentId ->
-                                navController.navigate(
-                                    EditorDestination(
-                                        sessionId = UUID.randomUUID().toString(),
-                                        documentId = documentId,
-                                    ),
-                                )
-                            },
+                            onNewDocument = { openEditor(null) },
+                            onOpenDocument = { openEditor(it) },
                             onSettings = { navController.navigate(SettingsDestination) { launchSingleTop = true } },
                         )
                     }

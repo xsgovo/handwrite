@@ -1,6 +1,7 @@
 package com.xsgovo.handwrite.feature.editor
 
 import androidx.annotation.StringRes
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xsgovo.handwrite.core.document.BackgroundResourceRepository
@@ -123,7 +124,7 @@ data class EditorUiState(
     val sideButtonAction: SideButtonAction = SideButtonAction.TEMPORARY_ERASER,
     val zoomPercent: Int = 100,
     val zoomLocked: Boolean = false,
-    val backBehavior: BackBehavior = BackBehavior.EXIT_APP,
+    val backBehavior: BackBehavior = BackBehavior.OPEN_LIBRARY,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isSaving: Boolean = false,
@@ -146,6 +147,7 @@ sealed interface EditorUiEffect {
 
 @HiltViewModel
 class EditorViewModel @Inject constructor(
+    private val savedState: SavedStateHandle,
     private val documents: DocumentRepository,
     private val settingsRepository: SettingsRepository,
     private val backgroundResources: BackgroundResourceRepository,
@@ -201,11 +203,12 @@ class EditorViewModel @Inject constructor(
     }
 
     fun openDocument(documentId: Long?) {
-        if (documentId == null || openedDocumentId?.value == documentId) return
-        openedDocumentId = DocumentId(documentId)
+        val id = documentId ?: savedState.get<Long>("createdDocumentId") ?: return
+        if (openedDocumentId?.value == id) return
+        openedDocumentId = DocumentId(id)
         history.clear()
         updateHistoryState()
-        observeDocument(DocumentId(documentId))
+        observeDocument(DocumentId(id))
     }
 
     fun setLayout(layout: NoteLayout) {
@@ -726,6 +729,7 @@ class EditorViewModel @Inject constructor(
             is DomainResult.Success -> {
                 val document = documents.observeDocument(created.value).filterNotNull().first()
                 openedDocumentId = created.value
+                savedState["createdDocumentId"] = created.value.value
                 mutableState.update {
                     it.copy(
                         documentId = created.value,
@@ -748,6 +752,7 @@ class EditorViewModel @Inject constructor(
     private fun observeDocument(documentId: DocumentId) {
         observationJob?.cancel()
         observationJob = viewModelScope.launch {
+            var firstOpen = true
             documents.observeDocument(documentId).filterNotNull().collect { document ->
                 mutableState.update {
                     it.copy(
@@ -759,6 +764,11 @@ class EditorViewModel @Inject constructor(
                 // 只有尚未确定展示面时才跟随持久化的最后活跃页；切换页面后的文档回声不再抢占。
                 if (mutableState.value.surface == null) {
                     switchToPage(EditorSurface.Page(document.lastActivePageId))
+                }
+                if (firstOpen) {
+                    firstOpen = false
+                    val saved = settingsRepository.update { it.copy(lastOpenedDocumentId = document.id) }
+                    if (saved is DomainResult.Failure) showWriteFailure(saved.error)
                 }
             }
         }
@@ -863,6 +873,7 @@ class EditorViewModel @Inject constructor(
                 pageJob?.cancel()
                 resourceJob?.cancel()
                 openedDocumentId = null
+                savedState.remove<Long>("createdDocumentId")
                 observedPageId = null
                 history.clear()
                 mutableState.update { current ->

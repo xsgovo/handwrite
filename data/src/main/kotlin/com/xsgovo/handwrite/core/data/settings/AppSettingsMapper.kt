@@ -4,6 +4,7 @@ import com.xsgovo.handwrite.core.model.AppSettings
 import com.xsgovo.handwrite.core.model.BackBehavior
 import com.xsgovo.handwrite.core.model.BrushId
 import com.xsgovo.handwrite.core.model.CompressionQuality
+import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.ExportResolution
 import com.xsgovo.handwrite.core.model.ImageFormat
 import com.xsgovo.handwrite.core.model.InputMode
@@ -13,6 +14,7 @@ import com.xsgovo.handwrite.core.model.PageTemplate
 import com.xsgovo.handwrite.core.model.PatternType
 import com.xsgovo.handwrite.core.model.PressureSensitivity
 import com.xsgovo.handwrite.core.model.SideButtonAction
+import com.xsgovo.handwrite.core.model.StartupTarget
 import com.xsgovo.handwrite.core.model.ThemeMode
 
 internal fun AppSettingsPayload.toDomain(): AppSettings {
@@ -39,6 +41,14 @@ internal fun AppSettingsPayload.toDomain(): AppSettings {
             else -> ThemeMode.SYSTEM
         },
         dynamicColor = if (hasDynamicColor()) dynamicColor else defaults.dynamicColor,
+        // 新安装的 Serializer 默认值显式写入 false。旧设置没有此字段，升级时跳过欢迎页。
+        hasCompletedOnboarding = !hasOnboardingCompleted() || onboardingCompleted,
+        lastOpenedDocumentId = lastOpenedDocumentId.takeIf { it > 0 }?.let(::DocumentId),
+        startupTarget = when (startupTarget) {
+            StartupTargetSetting.STARTUP_TARGET_LIBRARY -> StartupTarget.LIBRARY
+            StartupTargetSetting.STARTUP_TARGET_BLANK_CANVAS -> StartupTarget.BLANK_CANVAS
+            else -> StartupTarget.LAST_DOCUMENT
+        },
         imageFormat = when (imageFormat) {
             com.xsgovo.handwrite.core.data.settings.ImageFormat.IMAGE_FORMAT_PNG -> ImageFormat.PNG
             com.xsgovo.handwrite.core.data.settings.ImageFormat.IMAGE_FORMAT_WEBP -> ImageFormat.WEBP
@@ -173,6 +183,15 @@ internal fun AppSettings.toProto(): AppSettingsPayload = AppSettingsPayload.newB
     .addAllPickerCandidates(pickerCandidates)
     .addAllWidthSteps(widthSteps)
     .setActiveWidthSlot(activeWidthSlot)
+    .setOnboardingCompleted(hasCompletedOnboarding)
+    .apply { this@toProto.lastOpenedDocumentId?.let { setLastOpenedDocumentId(it.value) } }
+    .setStartupTarget(
+        when (startupTarget) {
+            StartupTarget.LAST_DOCUMENT -> StartupTargetSetting.STARTUP_TARGET_LAST_DOCUMENT
+            StartupTarget.LIBRARY -> StartupTargetSetting.STARTUP_TARGET_LIBRARY
+            StartupTarget.BLANK_CANVAS -> StartupTargetSetting.STARTUP_TARGET_BLANK_CANVAS
+        },
+    )
     .setDefaultNoteLayout(
         when (defaultNoteLayout) {
             NoteLayout.HORIZONTAL -> NoteLayoutSetting.NOTE_LAYOUT_HORIZONTAL

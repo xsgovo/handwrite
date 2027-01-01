@@ -7,7 +7,10 @@ data class AppSettings(
     val imageFormat: ImageFormat = ImageFormat.AUTO,
     val exportResolution: ExportResolution = ExportResolution.STANDARD,
     val compressionQuality: CompressionQuality = CompressionQuality.BALANCED,
-    val backBehavior: BackBehavior = BackBehavior.EXIT_APP,
+    val backBehavior: BackBehavior = BackBehavior.OPEN_LIBRARY,
+    val startupTarget: StartupTarget = StartupTarget.LAST_DOCUMENT,
+    val lastOpenedDocumentId: DocumentId? = null,
+    val hasCompletedOnboarding: Boolean = false,
     val sideButtonAction: SideButtonAction = SideButtonAction.TEMPORARY_ERASER,
     val pressureSensitivity: PressureSensitivity = PressureSensitivity.STANDARD,
     val activeBrushId: BrushId = BrushId.MONOLINE,
@@ -73,6 +76,12 @@ enum class CompressionQuality {
     LOW,
     BALANCED,
     HIGH,
+}
+
+enum class StartupTarget {
+    LAST_DOCUMENT,
+    LIBRARY,
+    BLANK_CANVAS,
 }
 
 enum class BackBehavior {

@@ -29,6 +29,16 @@ message AppSettingsPayload {
   optional bool dynamic_color = 18;
   reserved 21;
   NoteLayoutSetting default_note_layout = 22;
+  optional bool onboarding_completed = 23;
+  StartupTargetSetting startup_target = 24;
+  optional int64 last_opened_document_id = 25;
+}
+
+enum StartupTargetSetting {
+  STARTUP_TARGET_UNSPECIFIED = 0;
+  STARTUP_TARGET_LAST_DOCUMENT = 1;
+  STARTUP_TARGET_LIBRARY = 2;
+  STARTUP_TARGET_BLANK_CANVAS = 3;
 }
 
 enum NoteLayoutSetting {
