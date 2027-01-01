@@ -31,7 +31,6 @@
     <string name="editor_zoom_lock">锁定画布</string>
     <string name="editor_undo">撤销</string>
     <string name="editor_redo">重做</string>
-    <string name="editor_clear_page">清空页面</string>
     <string name="editor_canvas_options">画布选项</string>
     <string name="editor_note_layout">笔记风格</string>
     <string name="editor_layout_horizontal">横向翻页</string>
@@ -101,11 +100,8 @@
     <string name="editor_failure_save_failed">保存失败，请重试</string>
 
     <!-- 确认对话框 -->
-    <string name="editor_clear_page_dialog_title">清空当前页面？</string>
-    <string name="editor_clear_page_dialog_message">本次编辑会话中可以撤销此操作。</string>
     <string name="editor_delete_page_dialog_title">删除当前页面？</string>
     <string name="editor_delete_page_dialog_message">页面上的内容将一并删除，此操作无法撤销。</string>
-    <string name="editor_action_clear">清空</string>
     <string name="editor_action_delete">删除</string>
     <string name="editor_action_cancel">取消</string>
 </resources>

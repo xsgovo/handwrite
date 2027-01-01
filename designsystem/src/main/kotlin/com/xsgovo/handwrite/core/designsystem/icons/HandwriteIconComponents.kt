@@ -246,7 +246,6 @@ private fun HandwriteIconsGalleryPreview() {
                 CuteFlatIconButton(onClick = {}, icon = HandwriteIcons.EraserPixel, contentDescription = null)
                 CuteFlatIconButton(onClick = {}, icon = HandwriteIcons.Undo, contentDescription = null)
                 CuteFlatIconButton(onClick = {}, icon = HandwriteIcons.Redo, contentDescription = null)
-                CuteFlatIconButton(onClick = {}, icon = HandwriteIcons.ClearPage, contentDescription = null)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CuteFlatIconButton(onClick = {}, icon = HandwriteIcons.FolderOpen, contentDescription = null)

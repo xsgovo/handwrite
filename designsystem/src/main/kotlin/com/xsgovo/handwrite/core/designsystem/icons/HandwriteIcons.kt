@@ -516,61 +516,6 @@ object HandwriteIcons {
         }
     }
 
-    val ClearPage: ImageVector by lazy {
-        flatIcon("Handwrite.ClearPage") {
-            // 竖直圆润扫把柄
-            path(
-                fill = InkColor,
-                fillAlpha = SOFT_FILL_ALPHA,
-                stroke = InkColor,
-                strokeLineWidth = STROKE_WIDTH,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                addRoundedRect(10.6f, 3.2f, 13.4f, 8.9f, 1.4f)
-            }
-            // 横箍束腰
-            path(
-                fill = InkColor,
-                fillAlpha = 0.34f,
-                stroke = InkColor,
-                strokeLineWidth = STROKE_WIDTH,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                addRoundedRect(7.4f, 8.9f, 16.6f, 12.1f, 1.6f)
-            }
-            // 宽扇形圆润刷毛主体
-            path(
-                fill = InkColor,
-                fillAlpha = 0.16f,
-                stroke = InkColor,
-                strokeLineWidth = STROKE_WIDTH,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(7.8f, 12.1f)
-                lineTo(16.2f, 12.1f)
-                lineTo(19.0f, 18.2f)
-                quadTo(19.5f, 19.8f, 17.7f, 19.8f)
-                lineTo(6.3f, 19.8f)
-                quadTo(4.5f, 19.8f, 5.0f, 18.2f)
-                close()
-            }
-            // 两条清晰刷毛齿线
-            path(
-                stroke = InkColor,
-                strokeLineWidth = STROKE_WIDTH,
-                strokeLineCap = StrokeCap.Round,
-            ) {
-                moveTo(9.8f, 16.0f)
-                lineTo(9.4f, 19.6f)
-                moveTo(14.2f, 16.0f)
-                lineTo(14.6f, 19.6f)
-            }
-        }
-    }
-
     val Lock: ImageVector by lazy {
         flatIcon("Handwrite.Lock") {
             path(

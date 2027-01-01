@@ -67,7 +67,6 @@ fun EditorRoute(
     val state by viewModel.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var confirmClear by remember { mutableStateOf(false) }
     var confirmDeletePage by remember { mutableStateOf(false) }
     var pagesPanelOpen by remember { mutableStateOf(false) }
     var temporaryEraserActive by remember { mutableStateOf(false) }
@@ -181,7 +180,6 @@ fun EditorRoute(
             onWidth = viewModel::setWidthStep,
             onUndo = viewModel::undo,
             onRedo = viewModel::redo,
-            onClear = { confirmClear = true },
             onOpenPages = { pagesPanelOpen = true },
             onAddPage = { viewModel.addPage() },
             onDeletePage = { confirmDeletePage = true },
@@ -313,24 +311,6 @@ fun EditorRoute(
             onDeletePage = viewModel::deletePage,
             onToggleBookmark = viewModel::togglePageBookmark,
             onMovePage = viewModel::movePageTo,
-        )
-    }
-
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            title = { Text(stringResource(R.string.editor_clear_page_dialog_title)) },
-            text = { Text(stringResource(R.string.editor_clear_page_dialog_message)) },
-            confirmButton = {
-                TextButton(onClick = { confirmClear = false; viewModel.clearPage() }) {
-                    Text(
-                        stringResource(R.string.editor_action_clear),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.editor_action_cancel)) } },
         )
     }
 

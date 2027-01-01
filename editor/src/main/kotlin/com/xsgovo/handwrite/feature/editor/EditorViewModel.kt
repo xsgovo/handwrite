@@ -392,12 +392,6 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun clearPage() {
-        val current = mutableState.value
-        if (current.elements.isEmpty()) return
-        eraseElements(current.elements.mapTo(linkedSetOf(), PageElement::id))
-    }
-
     fun eraseByPixels(paths: Map<PageId, ErasePath>, onCompleted: () -> Unit) {
         viewModelScope.launch {
             try {

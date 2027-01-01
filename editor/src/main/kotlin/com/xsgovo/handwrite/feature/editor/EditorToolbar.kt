@@ -101,7 +101,6 @@ fun EditorToolbar(
     onWidth: (Int) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onClear: () -> Unit,
     onOpenPages: () -> Unit,
     onAddPage: () -> Unit,
     onDeletePage: () -> Unit,
@@ -277,12 +276,6 @@ fun EditorToolbar(
             selected = state.zoomLocked,
             icon = if (state.zoomLocked) HandwriteIcons.Lock else HandwriteIcons.LockOpen,
             contentDescription = stringResource(R.string.editor_zoom_lock),
-        )
-        CuteFlatIconButton(
-            onClick = onClear,
-            enabled = !blankTail && state.elements.isNotEmpty(),
-            icon = HandwriteIcons.ClearPage,
-            contentDescription = stringResource(R.string.editor_clear_page),
         )
     }
 
