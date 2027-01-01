@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.xsgovo.handwrite.core.document.DocumentRepository
 import com.xsgovo.handwrite.core.document.SettingsRepository
 import com.xsgovo.handwrite.core.model.AppSettings
+import com.xsgovo.handwrite.feature.library.LibraryThumbnails
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,7 +19,12 @@ import kotlinx.coroutines.launch
 internal class HandwriteAppViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val documents: DocumentRepository,
+    thumbnails: LibraryThumbnails,
 ) : ViewModel() {
+    init {
+        viewModelScope.launch { thumbnails.preload() }
+    }
+
     val settings: StateFlow<AppSettings?> = settingsRepository.settings.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),

@@ -70,7 +70,9 @@ internal fun LibraryDocumentCard(
             contentAlignment = Alignment.Center,
         ) {
             key(document) {
-                val image by produceState<Bitmap?>(null) { value = thumbnails.load(document) }
+                val image by produceState<Bitmap?>(thumbnails.peek(document)) {
+                    if (value == null) value = thumbnails.load(document)
+                }
                 val preview = image
                 if (preview != null) {
                     Image(

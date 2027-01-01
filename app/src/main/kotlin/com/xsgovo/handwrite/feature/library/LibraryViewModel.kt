@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
@@ -73,7 +74,9 @@ internal class LibraryViewModel @Inject constructor(
     val effects = messages.receiveAsFlow()
 
     val state = combine(
-        repository.observeDocuments(includeTrashed = true),
+        repository.observeDocuments(includeTrashed = true).onEach { documents ->
+            viewModelScope.launch { thumbnails.removeMissing(documents) }
+        },
         repository.observeFolders(), location, query, order,
     ) { documents, folders, selected, text, sort ->
         val key = Normalizer.normalize(text.trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
@@ -168,7 +171,9 @@ internal class LibraryViewModel @Inject constructor(
     }
 
     fun purge(ids: List<DocumentId>) = write(R.string.library_delete_failed) {
-        repository.purgeTrash(ids)
+        repository.purgeTrash(ids).also { result ->
+            if (result is DomainResult.Success) thumbnails.remove(ids)
+        }
     }
 
     private fun write(@StringRes error: Int, operation: suspend () -> DomainResult<*>) {
