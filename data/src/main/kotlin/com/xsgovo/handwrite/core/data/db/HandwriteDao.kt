@@ -25,11 +25,35 @@ interface HandwriteDao {
     suspend fun insertResource(resource: ResourceEntity): Long
 
     @Transaction
-    @Query("SELECT * FROM library_items WHERE kind = 'DOCUMENT' ORDER BY normalizedName ASC")
-    fun observeDocuments(): Flow<List<DocumentBundle>>
+    @Query("SELECT * FROM library_items WHERE kind = 'DOCUMENT' AND (:includeTrashed OR trashedAtEpochMillis IS NULL) ORDER BY normalizedName ASC")
+    fun observeDocuments(includeTrashed: Boolean): Flow<List<DocumentBundle>>
+
+    @Query("SELECT * FROM library_items WHERE kind = 'FOLDER' ORDER BY normalizedName, id")
+    fun observeFolders(): Flow<List<LibraryItemEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM library_items WHERE kind = 'FOLDER' AND id = :id)")
+    suspend fun folderExists(id: Long): Boolean
+
+    @Query("UPDATE library_items SET name = :name, normalizedName = :key, modifiedAtEpochMillis = :now WHERE kind = 'FOLDER' AND id = :id")
+    suspend fun renameFolder(id: Long, name: String, key: String, now: Long): Int
+
+    @Query("UPDATE library_items SET folderId = NULL WHERE folderId = :id")
+    suspend fun detachFolder(id: Long)
+
+    @Query("DELETE FROM library_items WHERE kind = 'FOLDER' AND id = :id")
+    suspend fun deleteFolder(id: Long): Int
+
+    @Query("UPDATE library_items SET folderId = :folderId WHERE kind = 'DOCUMENT' AND id = :id AND trashedAtEpochMillis IS NULL")
+    suspend fun moveDocument(id: Long, folderId: Long?): Int
+
+    @Query("UPDATE library_items SET trashedAtEpochMillis = :now WHERE kind = 'DOCUMENT' AND id = :id AND trashedAtEpochMillis IS NULL")
+    suspend fun trashDocument(id: Long, now: Long): Int
+
+    @Query("UPDATE library_items SET trashedAtEpochMillis = NULL WHERE kind = 'DOCUMENT' AND id = :id AND trashedAtEpochMillis IS NOT NULL")
+    suspend fun restoreDocument(id: Long): Int
 
     @Transaction
-    @Query("SELECT * FROM library_items WHERE id = :documentId AND kind = 'DOCUMENT'")
+    @Query("SELECT * FROM library_items WHERE id = :documentId AND kind = 'DOCUMENT' AND trashedAtEpochMillis IS NULL")
     fun observeDocument(documentId: Long): Flow<DocumentBundle?>
 
     @Transaction
@@ -37,7 +61,7 @@ interface HandwriteDao {
     fun observePage(pageId: Long): Flow<PageBundle?>
 
     @Transaction
-    @Query("SELECT * FROM library_items WHERE id = :documentId AND kind = 'DOCUMENT'")
+    @Query("SELECT * FROM library_items WHERE id = :documentId AND kind = 'DOCUMENT' AND trashedAtEpochMillis IS NULL")
     suspend fun findDocument(documentId: Long): DocumentBundle?
 
     @Transaction
@@ -97,11 +121,20 @@ interface HandwriteDao {
     @Query("SELECT EXISTS(SELECT 1 FROM page_elements WHERE pageId = :pageId)")
     suspend fun hasElements(pageId: Long): Boolean
 
+    @Query("SELECT EXISTS(SELECT 1 FROM pages p JOIN page_elements e ON e.pageId = p.id WHERE p.documentId = :id)")
+    suspend fun hasDocumentElements(id: Long): Boolean
+
     @Query("DELETE FROM page_elements WHERE pageId = :pageId AND id IN (:ids)")
     suspend fun deleteElements(pageId: Long, ids: List<Long>): Int
 
-    @Query("DELETE FROM library_items WHERE id = :documentId AND kind = 'DOCUMENT'")
-    suspend fun deleteDocument(documentId: Long): Int
+    @Query(
+        "UPDATE library_items SET name = :name, normalizedName = :normalizedName, " +
+            "modifiedAtEpochMillis = MAX(modifiedAtEpochMillis, :now) WHERE id = :documentId AND kind = 'DOCUMENT' AND trashedAtEpochMillis IS NULL",
+    )
+    suspend fun renameDocument(documentId: Long, name: String, normalizedName: String, now: Long): Int
+
+    @Query("DELETE FROM library_items WHERE id = :documentId AND kind = 'DOCUMENT' AND (trashedAtEpochMillis IS NOT NULL) = :trashed")
+    suspend fun deleteDocument(documentId: Long, trashed: Boolean): Int
 
     @Query("UPDATE pages SET backgroundPayload = :payload WHERE id = :pageId")
     suspend fun updateBackground(pageId: Long, payload: ByteArray): Int

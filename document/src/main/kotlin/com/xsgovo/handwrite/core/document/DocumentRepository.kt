@@ -5,6 +5,8 @@ import com.xsgovo.handwrite.core.model.Document
 import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.DocumentSnapshot
 import com.xsgovo.handwrite.core.model.DomainResult
+import com.xsgovo.handwrite.core.model.FolderId
+import com.xsgovo.handwrite.core.model.LibraryFolder
 import com.xsgovo.handwrite.core.model.PageContent
 import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
@@ -16,7 +18,25 @@ import kotlinx.coroutines.flow.Flow
 
 /** 文档、页面与元素数据的读写契约；失败统一以 [DomainResult] 报告。 */
 interface DocumentRepository {
-    fun observeDocuments(): Flow<List<Document>>
+    fun observeDocuments(includeTrashed: Boolean = false): Flow<List<Document>>
+
+    fun observeFolders(): Flow<List<LibraryFolder>>
+
+    suspend fun createFolder(name: DisplayName, moveId: DocumentId? = null): DomainResult<FolderId>
+
+    suspend fun renameFolder(id: FolderId, name: DisplayName): DomainResult<Unit>
+
+    /** 解除所有笔记的分类，保留笔记及回收状态。 */
+    suspend fun deleteFolder(id: FolderId): DomainResult<Unit>
+
+    suspend fun moveDocument(documentId: DocumentId, folderId: FolderId?): DomainResult<Unit>
+
+    suspend fun trashDocument(documentId: DocumentId): DomainResult<Unit>
+
+    suspend fun restoreDocument(documentId: DocumentId): DomainResult<Unit>
+
+    /** 仅永久删除仍在回收站中的指定笔记。 */
+    suspend fun purgeTrash(ids: List<DocumentId>): DomainResult<Unit>
 
     fun observeDocument(documentId: DocumentId): Flow<Document?>
 
@@ -33,6 +53,7 @@ interface DocumentRepository {
         background: PageBackground,
         nowEpochMillis: Long,
         layout: NoteLayout = NoteLayout.HORIZONTAL,
+        folderId: FolderId? = null,
     ): DomainResult<DocumentId>
 
     suspend fun updateLayout(documentId: DocumentId, layout: NoteLayout): DomainResult<Unit>
@@ -45,7 +66,10 @@ interface DocumentRepository {
         pageCount: Int,
     ): DomainResult<DocumentCommand.ImportPdf>
 
-    suspend fun deleteDocument(documentId: DocumentId): DomainResult<Unit>
+    suspend fun renameDocument(documentId: DocumentId, name: DisplayName): DomainResult<Unit>
+
+    /** 仅当编辑器草稿仍为空且未回收时删除，返回是否实际清理。 */
+    suspend fun discardBlankDocument(documentId: DocumentId): DomainResult<Boolean>
 
     suspend fun addPage(
         documentId: DocumentId,

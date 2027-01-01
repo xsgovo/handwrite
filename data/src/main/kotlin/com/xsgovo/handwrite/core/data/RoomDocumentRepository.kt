@@ -11,6 +11,7 @@ import com.xsgovo.handwrite.core.data.db.LibraryItemKinds
 import com.xsgovo.handwrite.core.data.db.PageEntity
 import com.xsgovo.handwrite.core.data.db.toDomain
 import com.xsgovo.handwrite.core.data.db.toEntity
+import com.xsgovo.handwrite.core.data.db.toFolder
 import com.xsgovo.handwrite.core.document.DocumentCommand
 import com.xsgovo.handwrite.core.document.DocumentRepository
 import com.xsgovo.handwrite.core.document.EpochClock
@@ -23,6 +24,8 @@ import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.DocumentSnapshot
 import com.xsgovo.handwrite.core.model.DomainFailure
 import com.xsgovo.handwrite.core.model.DomainResult
+import com.xsgovo.handwrite.core.model.FolderId
+import com.xsgovo.handwrite.core.model.LibraryFolder
 import com.xsgovo.handwrite.core.model.LogicalSize
 import com.xsgovo.handwrite.core.model.NoteLayout
 import com.xsgovo.handwrite.core.model.PageBackground
@@ -39,8 +42,53 @@ class RoomDocumentRepository(
     private val dao: HandwriteDao,
     private val clock: EpochClock,
 ) : DocumentRepository {
-    override fun observeDocuments(): Flow<List<Document>> =
-        dao.observeDocuments().map { documents -> documents.map { it.toDomain() } }
+    override fun observeDocuments(includeTrashed: Boolean): Flow<List<Document>> =
+        dao.observeDocuments(includeTrashed).map { documents -> documents.map { it.toDomain() } }
+
+    override fun observeFolders(): Flow<List<LibraryFolder>> =
+        dao.observeFolders().map { folders -> folders.map { it.toFolder() } }
+
+    override suspend fun createFolder(name: DisplayName, moveId: DocumentId?): DomainResult<FolderId> = guardedWrite {
+        val now = clock.nowMillis()
+        val item = LibraryItemEntity(
+            kind = LibraryItemKinds.FOLDER,
+            name = name.value,
+            normalizedName = name.normalizedKey,
+            createdAtEpochMillis = now,
+            modifiedAtEpochMillis = now,
+        )
+        database.withTransaction {
+            val id = dao.insertLibraryItem(item)
+            if (moveId != null && dao.moveDocument(moveId.value, id) == 0) throw MissingDocumentException()
+            FolderId(id)
+        }
+    }
+
+    override suspend fun renameFolder(id: FolderId, name: DisplayName): DomainResult<Unit> = guardedWrite {
+        if (dao.renameFolder(id.value, name.value, name.normalizedKey, clock.nowMillis()) == 0) throw MissingDocumentException()
+    }
+
+    override suspend fun deleteFolder(id: FolderId): DomainResult<Unit> = guardedWrite {
+        database.withTransaction {
+            dao.detachFolder(id.value)
+            if (dao.deleteFolder(id.value) == 0) throw MissingDocumentException()
+        }
+    }
+
+    override suspend fun moveDocument(documentId: DocumentId, folderId: FolderId?): DomainResult<Unit> = guardedWrite {
+        database.withTransaction {
+            if (folderId != null && !dao.folderExists(folderId.value)) throw MissingDocumentException()
+            if (dao.moveDocument(documentId.value, folderId?.value) == 0) throw MissingDocumentException()
+        }
+    }
+
+    override suspend fun trashDocument(documentId: DocumentId): DomainResult<Unit> = guardedWrite {
+        if (dao.trashDocument(documentId.value, clock.nowMillis()) == 0) throw MissingDocumentException()
+    }
+
+    override suspend fun restoreDocument(documentId: DocumentId): DomainResult<Unit> = guardedWrite {
+        if (dao.restoreDocument(documentId.value) == 0) throw MissingDocumentException()
+    }
 
     override fun observeDocument(documentId: DocumentId): Flow<Document?> =
         dao.observeDocument(documentId.value).map { it?.toDomain() }
@@ -66,11 +114,13 @@ class RoomDocumentRepository(
         background: PageBackground,
         nowEpochMillis: Long,
         layout: NoteLayout,
+        folderId: FolderId?,
     ): DomainResult<DocumentId> = guardedWrite {
         database.withTransaction {
             val documentId = dao.insertLibraryItem(
                 LibraryItemEntity(
                     kind = LibraryItemKinds.DOCUMENT,
+                    folderId = folderId?.value?.takeIf { dao.folderExists(it) },
                     name = name.value,
                     normalizedName = name.normalizedKey,
                     createdAtEpochMillis = nowEpochMillis,
@@ -96,13 +146,34 @@ class RoomDocumentRepository(
         if (dao.updateLayout(documentId.value, layout.name) == 0) throw MissingDocumentException()
     }
 
-    override suspend fun deleteDocument(documentId: DocumentId): DomainResult<Unit> = guardedWrite {
-        database.withTransaction {
-            val backgrounds = dao.findBackgroundsForDocument(documentId.value).map(PayloadCodec::decodeBackground)
-            releaseImages(documentId, null)
-            if (dao.deleteDocument(documentId.value) == 0) throw MissingDocumentException()
-            backgrounds.forEach { it.resourceIdOrNull()?.let { id -> requireResourceReference(id.value, -1) } }
+    override suspend fun renameDocument(documentId: DocumentId, name: DisplayName): DomainResult<Unit> = guardedWrite {
+        if (dao.renameDocument(documentId.value, name.value, name.normalizedKey, clock.nowMillis()) == 0) {
+            throw MissingDocumentException()
         }
+    }
+
+    override suspend fun discardBlankDocument(documentId: DocumentId): DomainResult<Boolean> = guardedWrite {
+        database.withTransaction {
+            val id = documentId.value
+            if (dao.hasDocumentElements(id)) return@withTransaction false
+            if (dao.findBackgroundsForDocument(id).any { PayloadCodec.decodeBackground(it) is PageBackground.Asset }) {
+                return@withTransaction false
+            }
+            dao.deleteDocument(id, trashed = false) == 1
+        }
+    }
+
+    override suspend fun purgeTrash(ids: List<DocumentId>): DomainResult<Unit> = guardedWrite {
+        database.withTransaction {
+            ids.forEach { purgeTrashedDocument(it) }
+        }
+    }
+
+    private suspend fun purgeTrashedDocument(documentId: DocumentId) {
+        val backgrounds = dao.findBackgroundsForDocument(documentId.value).map(PayloadCodec::decodeBackground)
+        releaseImages(documentId, null)
+        if (dao.deleteDocument(documentId.value, trashed = true) == 0) throw MissingDocumentException()
+        backgrounds.forEach { it.resourceIdOrNull()?.let { id -> requireResourceReference(id.value, -1) } }
     }
 
     override suspend fun addPage(

@@ -19,10 +19,13 @@ data class LibraryItemEntity(
     val normalizedName: String,
     val createdAtEpochMillis: Long,
     val modifiedAtEpochMillis: Long,
+    val folderId: Long? = null,
+    val trashedAtEpochMillis: Long? = null,
 )
 
 object LibraryItemKinds {
     const val DOCUMENT = "DOCUMENT"
+    const val FOLDER = "FOLDER"
 }
 
 @Entity(

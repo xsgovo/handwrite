@@ -6,6 +6,8 @@ enum class NoteLayout {
     INFINITE,
 }
 
+data class LibraryFolder(val id: FolderId, val name: DisplayName)
+
 data class Document(
     val id: DocumentId,
     val name: DisplayName,
@@ -13,6 +15,8 @@ data class Document(
     val modifiedAtEpochMillis: Long,
     val lastActivePageId: PageId,
     val layout: NoteLayout = NoteLayout.HORIZONTAL,
+    val folderId: FolderId? = null,
+    val trashedAtEpochMillis: Long? = null,
 ) {
     init {
         require(createdAtEpochMillis >= 0)

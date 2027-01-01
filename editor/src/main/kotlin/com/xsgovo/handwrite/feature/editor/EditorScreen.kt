@@ -57,6 +57,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun EditorRoute(
     documentId: Long?,
+    folderId: Long?,
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
     onExport: (Long) -> Unit,
@@ -124,7 +125,7 @@ fun EditorRoute(
         }
     }
 
-    LaunchedEffect(documentId) { viewModel.openDocument(documentId) }
+    LaunchedEffect(documentId, folderId) { viewModel.openDocument(documentId, folderId) }
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {

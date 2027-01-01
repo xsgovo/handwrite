@@ -7,6 +7,8 @@ import com.xsgovo.handwrite.core.model.DisplayName
 import com.xsgovo.handwrite.core.model.Document
 import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.ElementId
+import com.xsgovo.handwrite.core.model.FolderId
+import com.xsgovo.handwrite.core.model.LibraryFolder
 import com.xsgovo.handwrite.core.model.ImageElement
 import com.xsgovo.handwrite.core.model.TextElement
 import com.xsgovo.handwrite.core.model.LogicalSize
@@ -19,12 +21,16 @@ import com.xsgovo.handwrite.core.model.PageElement
 import com.xsgovo.handwrite.core.model.PageId
 import com.xsgovo.handwrite.core.model.StrokeElement
 
+internal fun LibraryItemEntity.toFolder() = LibraryFolder(FolderId(id), persistedName(name))
+
 internal fun DocumentBundle.toDomain(): Document = Document(
     id = DocumentId(item.id),
     name = persistedName(item.name),
     createdAtEpochMillis = item.createdAtEpochMillis,
     modifiedAtEpochMillis = item.modifiedAtEpochMillis,
     lastActivePageId = PageId(state.lastActivePageId),
+    folderId = item.folderId?.let(::FolderId),
+    trashedAtEpochMillis = item.trashedAtEpochMillis,
     layout = NoteLayout.entries.firstOrNull { it.name == state.layout } ?: NoteLayout.HORIZONTAL,
 )
 

@@ -34,10 +34,11 @@ private sealed interface StartDestination : java.io.Serializable
 private data class EditorDestination(
     val sessionId: String,
     val documentId: Long? = null,
+    val folderId: Long? = null,
 ) : StartDestination
 
-private fun editorSession(documentId: Long? = null) =
-    EditorDestination(UUID.randomUUID().toString(), documentId)
+private fun editorSession(documentId: Long? = null, folderId: Long? = null) =
+    EditorDestination(UUID.randomUUID().toString(), documentId, folderId)
 
 @Serializable
 private data object LibraryDestination : StartDestination
@@ -89,9 +90,9 @@ class MainActivity : ComponentActivity() {
             }
             val navController = rememberNavController()
 
-            fun openEditor(id: Long?) {
+            fun openEditor(id: Long?, folderId: Long? = null) {
                 welcome = false
-                navController.navigate(editorSession(id))
+                navController.navigate(editorSession(id, folderId))
             }
 
             HandwriteTheme(themeMode = settings.themeMode.toHandwriteThemeMode(), dynamicColor = settings.dynamicColor) {
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
                         val destination = backStackEntry.toRoute<EditorDestination>()
                         EditorRoute(
                             documentId = destination.documentId,
+                            folderId = destination.folderId,
                             onLibrary = {
                                 if (navController.previousBackStackEntry != null) {
                                     navController.popBackStack()
@@ -123,8 +125,12 @@ class MainActivity : ComponentActivity() {
                     }
                     composable<LibraryDestination> {
                         LibraryRoute(
-                            onNewDocument = { openEditor(null) },
+                            welcome = welcome,
+                            onNewDocument = { folderId -> openEditor(null, folderId) },
                             onOpenDocument = { openEditor(it) },
+                            onExport = { documentId ->
+                                navController.navigate(ExportDestination(documentId)) { launchSingleTop = true }
+                            },
                             onSettings = { navController.navigate(SettingsDestination) { launchSingleTop = true } },
                         )
                     }

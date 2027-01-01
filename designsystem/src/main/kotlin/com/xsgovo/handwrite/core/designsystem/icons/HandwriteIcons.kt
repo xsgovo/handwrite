@@ -85,6 +85,42 @@ object HandwriteIcons {
         }
     }
 
+    val Menu: ImageVector by lazy {
+        flatIcon("Handwrite.Menu") {
+            path(stroke = InkColor, strokeLineWidth = STROKE_WIDTH, strokeLineCap = StrokeCap.Round) {
+                moveTo(4f, 6f)
+                lineTo(20f, 6f)
+                moveTo(4f, 12f)
+                lineTo(20f, 12f)
+                moveTo(4f, 18f)
+                lineTo(16f, 18f)
+            }
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        flatIcon("Handwrite.ChevronDown") {
+            path(
+                stroke = InkColor, strokeLineWidth = STROKE_WIDTH,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 9f)
+                lineTo(12f, 15f)
+                lineTo(18f, 9f)
+            }
+        }
+    }
+
+    val Search: ImageVector by lazy {
+        flatIcon("Handwrite.Search") {
+            path(stroke = InkColor, strokeLineWidth = STROKE_WIDTH, strokeLineCap = StrokeCap.Round) {
+                addCircle(10f, 10f, 6.5f)
+                moveTo(14.7f, 14.7f)
+                lineTo(20.5f, 20.5f)
+            }
+        }
+    }
+
     val MoreVert: ImageVector by lazy {
         flatIcon("Handwrite.MoreVert") {
             path(fill = InkColor) {
@@ -512,6 +548,19 @@ object HandwriteIcons {
                 curveTo(6.4f, 8.9f, 4.6f, 11.2f, 4.6f, 13.7f)
                 curveTo(4.6f, 16.3f, 6.5f, 18.5f, 10.0f, 18.5f)
                 lineTo(14.8f, 18.5f)
+            }
+        }
+    }
+
+    val Sidebar: ImageVector by lazy {
+        flatIcon("Handwrite.Sidebar", autoMirror = true) {
+            path(fill = InkColor, fillAlpha = SOFT_FILL_ALPHA) {
+                addRoundedRect(3f, 4f, 9.5f, 20f, 2f)
+            }
+            path(stroke = InkColor, strokeLineWidth = STROKE_WIDTH, strokeLineJoin = StrokeJoin.Round) {
+                addRoundedRect(2.5f, 4f, 21.5f, 20f, 3f)
+                moveTo(9f, 4f)
+                lineTo(9f, 20f)
             }
         }
     }

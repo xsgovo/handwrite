@@ -4,6 +4,9 @@ package com.xsgovo.handwrite.core.model
 value class DocumentId(val value: Long)
 
 @JvmInline
+value class FolderId(val value: Long)
+
+@JvmInline
 value class PageId(val value: Long)
 
 @JvmInline

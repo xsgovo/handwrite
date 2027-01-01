@@ -20,6 +20,7 @@ import com.xsgovo.handwrite.core.model.DocumentId
 import com.xsgovo.handwrite.core.model.DomainFailure
 import com.xsgovo.handwrite.core.model.DomainResult
 import com.xsgovo.handwrite.core.model.ElementId
+import com.xsgovo.handwrite.core.model.FolderId
 import com.xsgovo.handwrite.core.model.ImageElement
 import com.xsgovo.handwrite.core.model.LogicalPoint
 import com.xsgovo.handwrite.core.model.ResourceId
@@ -171,6 +172,7 @@ class EditorViewModel @Inject constructor(
     private var colorSlotPersistJob: Job? = null
     private var toolStateRestored = false
     private var openedDocumentId: DocumentId? = null
+    private var newDocumentFolder: FolderId? = null
 
     init {
         viewModelScope.launch {
@@ -202,7 +204,8 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun openDocument(documentId: Long?) {
+    fun openDocument(documentId: Long?, folderId: Long?) {
+        if (openedDocumentId == null) newDocumentFolder = folderId?.let(::FolderId)
         val id = documentId ?: savedState.get<Long>("createdDocumentId") ?: return
         if (openedDocumentId?.value == id) return
         openedDocumentId = DocumentId(id)
@@ -720,12 +723,15 @@ class EditorViewModel @Inject constructor(
         mutableState.update { it.copy(isSaving = true) }
         // 默认文档名是落库数据：创建后不再随界面语言变化，因此不用字符串资源。
         val name = when (
-            val result = DisplayName.create("未命名 ${NAME_FORMAT.format(Instant.ofEpochMilli(clock.nowMillis()))}")
+            val result = DisplayName.create("手写笔记 ${NAME_FORMAT.format(Instant.ofEpochMilli(clock.nowMillis()))}")
         ) {
             is NameResult.Valid -> result.name
             is NameResult.Invalid -> error("Generated document name is invalid: ${result.problem}")
         }
-        when (val created = documents.createDocument(name, current.pageSize, current.background, clock.nowMillis(), current.layout)) {
+        val created = documents.createDocument(
+            name, current.pageSize, current.background, clock.nowMillis(), current.layout, newDocumentFolder,
+        )
+        when (created) {
             is DomainResult.Success -> {
                 val document = documents.observeDocument(created.value).filterNotNull().first()
                 openedDocumentId = created.value
@@ -767,6 +773,7 @@ class EditorViewModel @Inject constructor(
                 }
                 if (firstOpen) {
                     firstOpen = false
+                    newDocumentFolder = document.folderId
                     val saved = settingsRepository.update { it.copy(lastOpenedDocumentId = document.id) }
                     if (saved is DomainResult.Failure) showWriteFailure(saved.error)
                 }
@@ -857,17 +864,9 @@ class EditorViewModel @Inject constructor(
     }
 
     private suspend fun discardDocumentIfCanvasIsEmpty(documentId: DocumentId) {
-        val snapshot = when (val loaded = documents.loadSnapshot(documentId)) {
-            is DomainResult.Success -> loaded.value
-            is DomainResult.Failure -> return
-        }
-        val hasCanvasContent = snapshot.pages.any { page ->
-            page.elements.isNotEmpty() || page.page.background is PageBackground.Asset
-        }
-        if (hasCanvasContent) return
-
-        when (documents.deleteDocument(documentId)) {
+        when (val discarded = documents.discardBlankDocument(documentId)) {
             is DomainResult.Success -> {
+                if (!discarded.value) return
                 observationJob?.cancel()
                 pagesJob?.cancel()
                 pageJob?.cancel()
@@ -967,7 +966,7 @@ class EditorViewModel @Inject constructor(
 
     private companion object {
         const val COLOR_SLOT_PERSIST_DELAY_MILLIS = 300L
-        val NAME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss.SSS")
+        val NAME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
             .withZone(ZoneId.systemDefault())
 
     }
